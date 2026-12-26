@@ -104,6 +104,7 @@ service cloud.firestore {
         && data.ownerId is string && data.ownerId.size() <= 128
         && data.name is string && data.name.size() > 0 && data.name.size() <= 120
         && data.venue is string && data.venue.size() <= 120
+        && (!('shareId' in data) || (data.shareId is string && data.shareId.size() <= 128))
         && data.data is map
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -117,6 +118,26 @@ service cloud.firestore {
         && data.dateISO is string && data.dateISO.size() <= 20
         && data.resultSummary is string && data.resultSummary.size() <= 200
         && data.snapshot is map
+        && !('email' in data)
+        && !('ownerEmail' in data)
+        && !('password' in data)
+        && !('phone' in data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTournamentShare(data) {
+      return data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.tournamentId is string && data.tournamentId.size() > 0 && data.tournamentId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.venue is string && data.venue.size() <= 120
+        && data.tournament is map
+        && data.matchShares is map
+        && data.matchSummaries is map
+        && data.groupTables is list && data.groupTables.size() <= 16
+        && (data.groupTables.size() == 0 || data.groupTables[0] is map)
+        && data.leaderboards is map
+        && data.hasLiveMatch is bool
         && !('email' in data)
         && !('ownerEmail' in data)
         && !('password' in data)
@@ -226,7 +247,7 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidTournament(incoming(), userId)
           && incoming().keys().hasAll(['ownerId', 'name', 'venue', 'data', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'name', 'venue', 'data', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'name', 'venue', 'shareId', 'data', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && isValidId(tournamentId)
@@ -235,7 +256,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'venue', 'data', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'venue', 'shareId', 'data', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(tournamentId) && isOwner(userId);
       }
 
@@ -302,6 +323,33 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'venue', 'dateISO', 'resultSummary', 'snapshot', 'updatedAt']);
+      allow delete: if isValidId(shareId)
+        && isSignedIn()
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Public read-only tournament hub snapshots (NO email addresses, NO list scraping)
+    match /tournamentShares/{shareId} {
+      allow get: if isValidId(shareId);
+      allow list: if false;
+      allow create: if isValidId(shareId)
+        && isSignedIn()
+        && isValidTournamentShare(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().keys().hasAll(['ownerId', 'tournamentId', 'name', 'venue', 'tournament', 'matchShares', 'matchSummaries', 'groupTables', 'leaderboards', 'hasLiveMatch', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'tournamentId', 'name', 'venue', 'tournament', 'matchShares', 'matchSummaries', 'groupTables', 'leaderboards', 'hasLiveMatch', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/tournaments/$(incoming().tournamentId));
+      allow update: if isValidId(shareId)
+        && isSignedIn()
+        && isValidTournamentShare(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().tournamentId == existing().tournamentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'venue', 'tournament', 'matchShares', 'matchSummaries', 'groupTables', 'leaderboards', 'hasLiveMatch', 'updatedAt']);
       allow delete: if isValidId(shareId)
         && isSignedIn()
         && existing().ownerId == request.auth.uid;
