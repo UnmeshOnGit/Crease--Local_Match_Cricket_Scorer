@@ -5,8 +5,11 @@ import {
   ArrowLeft,
   ArrowUp,
   Calendar,
+  Check,
   ClipboardList,
   Gavel,
+  Link2,
+  Loader2,
   Pencil,
   Play,
   Plus,
@@ -50,6 +53,9 @@ interface TournamentsViewProps {
   onDeleteTournament: (id: string) => void;
   onStartFixture: (tournament: Tournament, fixture: TournamentFixture) => void;
   onOpenMatch: (matchId: string) => void;
+  onShareTournament?: (tournament: Tournament) => void;
+  tournamentShareBusy?: boolean;
+  tournamentShareUrlCopied?: string;
   onBack: () => void;
 }
 
@@ -62,6 +68,9 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   onDeleteTournament,
   onStartFixture,
   onOpenMatch,
+  onShareTournament,
+  tournamentShareBusy = false,
+  tournamentShareUrlCopied = '',
   onBack,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(tournaments[0]?.id ?? null);
@@ -319,9 +328,26 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
           Back
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {selected && (
             <>
+              {onShareTournament && (
+                <button
+                  type="button"
+                  disabled={tournamentShareBusy}
+                  onClick={() => onShareTournament(selected)}
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] text-xs font-bold hover:opacity-90 disabled:opacity-60"
+                >
+                  {tournamentShareBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : tournamentShareUrlCopied ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Link2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{tournamentShareUrlCopied ? 'Link copied' : 'Share tournament'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={requestRegenerate}
@@ -399,6 +425,19 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               </button>
             )}
           </div>
+
+          {tournamentShareUrlCopied && (
+            <div className="mt-4 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <p className="font-bold text-[var(--accent)]">
+                  Live tournament link copied — updates automatically as matches are scored.
+                </p>
+                <p className="mt-0.5 font-mono text-[11px] text-[var(--ink)] truncate">
+                  {tournamentShareUrlCopied}
+                </p>
+              </div>
+            </div>
+          )}
 
           {affectedCount > 0 && (
             <div className="mt-4 rounded-2xl bg-[var(--amber-soft)] border border-[var(--amber)]/40 px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-[var(--amber)]">
