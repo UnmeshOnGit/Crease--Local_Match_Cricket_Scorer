@@ -12,8 +12,21 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { deriveMatchResult } from '../engine/rules';
-import { InningsRecord, Match, MatchEvent, Tournament } from '../engine/types';
+import { deriveMatchResult, deriveMatchState, getTeamById } from '../engine/rules';
+import {
+  calculatePointsTable,
+  calculateTournamentLeaderboards,
+  syncTournamentBracket,
+} from '../engine/tournament';
+import {
+  InningsRecord,
+  LeaderboardBatter,
+  LeaderboardBowler,
+  Match,
+  MatchEvent,
+  PointsTableRow,
+  Tournament,
+} from '../engine/types';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { uid } from './storage';
 
@@ -108,6 +121,10 @@ function assertCurrentUserUid(targetUid: string): void {
   validateOwnerAccess(auth.currentUser?.uid, targetUid);
 }
 
+function isStaleSessionError(targetUid: string): boolean {
+  return auth.currentUser?.uid !== targetUid;
+}
+
 const DEVICE_ID_KEY = 'crease_device_id_v1';
 export const SCORING_LOCK_TTL_MS = 5 * 60 * 1000;
 
@@ -194,14 +211,56 @@ function isNetworkOfflineError(error: unknown): boolean {
 // Per-uid scoped cache of cloud doc IDs known to exist (keys are `${userId}::${docId}`)
 const knownCloudMatches = new Set<string>();
 const knownCloudTournaments = new Set<string>();
+const knownMatchShareIds = new Map<string, string>();
+const knownTournamentShareIds = new Map<string, string>();
+const pendingShareSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingShareSyncLatest = new Map<string, { userId: string; match: Match }>();
+const pendingTournamentShareTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingTournamentShareLatest = new Map<
+  string,
+  { userId: string; tournament: Tournament; matches: Match[] }
+>();
 
 function cacheKey(userId: string, docId: string): string {
   return `${userId}::${docId}`;
 }
 
+function generateShareId(): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const bytes = new Uint8Array(22);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let token = 'sh_';
+  for (let i = 0; i < bytes.length; i++) {
+    token += alphabet[bytes[i] % alphabet.length];
+  }
+  return safeDocId(token);
+}
+
 export function clearSyncCaches(): void {
   knownCloudMatches.clear();
   knownCloudTournaments.clear();
+  knownMatchShareIds.clear();
+  knownTournamentShareIds.clear();
+  pendingShareSyncTimers.forEach((timer) => clearTimeout(timer));
+  pendingShareSyncTimers.clear();
+  pendingShareSyncLatest.clear();
+  pendingTournamentShareTimers.forEach((timer) => clearTimeout(timer));
+  pendingTournamentShareTimers.clear();
+  pendingTournamentShareLatest.clear();
+}
+
+export function getKnownShareId(userId: string, matchId: string): string | null {
+  return knownMatchShareIds.get(cacheKey(userId, safeDocId(matchId))) ?? null;
+}
+
+export function getKnownTournamentShareId(userId: string, tournamentId: string): string | null {
+  return knownTournamentShareIds.get(cacheKey(userId, safeDocId(tournamentId))) ?? null;
 }
 
 export async function upsertUserProfile(user: User): Promise<void> {
@@ -235,15 +294,19 @@ export async function upsertUserProfile(user: User): Promise<void> {
         await updateDoc(userRef, updates);
       }
     } catch (error) {
-      if (!isNetworkOfflineError(error)) {
+      if (!isNetworkOfflineError(error) && !isStaleSessionError(user.uid)) {
         handleFirestoreError(error, OperationType.WRITE, userPath);
       }
+      return;
     }
+
+    if (isStaleSessionError(user.uid)) return;
 
     if (user.email) {
       try {
         const privRef = doc(db, 'users', user.uid, 'private', 'account');
         const privSnap = await getDoc(privRef);
+        if (isStaleSessionError(user.uid)) return;
         if (!privSnap.exists()) {
           await setDoc(privRef, {
             ownerId: user.uid,
@@ -258,7 +321,7 @@ export async function upsertUserProfile(user: User): Promise<void> {
           });
         }
       } catch (error) {
-        if (!isNetworkOfflineError(error)) {
+        if (!isNetworkOfflineError(error) && !isStaleSessionError(user.uid)) {
           handleFirestoreError(error, OperationType.WRITE, privatePath);
         }
       }
@@ -336,7 +399,7 @@ export async function loadCloudVenues(userId: string): Promise<string[]> {
       .map((d) => String((d.data() as { name?: string }).name || ''))
       .filter(Boolean);
   } catch (error) {
-    if (isNetworkOfflineError(error)) return [];
+    if (isNetworkOfflineError(error) || isStaleSessionError(userId)) return [];
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -567,13 +630,18 @@ export async function loadCloudMatches(userId: string): Promise<Match[]> {
     const reconstructed: Match[] = [];
 
     for (const d of snap.docs) {
+      if (isStaleSessionError(userId)) return [];
       knownCloudMatches.add(cacheKey(userId, d.id));
       const data = d.data() as { meta?: Match; shareId?: string };
+      if (data.shareId && typeof data.shareId === 'string') {
+        knownMatchShareIds.set(cacheKey(userId, d.id), data.shareId);
+      }
       if (!data.meta || !Array.isArray(data.meta.innings)) continue;
 
       const delivSnap = await getDocs(
         collection(db, 'users', userId, 'matches', d.id, 'deliveries')
       );
+      if (isStaleSessionError(userId)) return [];
       const eventsByInnings = new Map<number, Array<{ seq: number; event: MatchEvent }>>();
       delivSnap.forEach((delivDoc) => {
         const dd = delivDoc.data() as {
@@ -605,7 +673,7 @@ export async function loadCloudMatches(userId: string): Promise<Match[]> {
     reconstructed.sort((a, b) => b.updatedAt - a.updatedAt);
     return reconstructed;
   } catch (error) {
-    if (isNetworkOfflineError(error)) return [];
+    if (isNetworkOfflineError(error) || isStaleSessionError(userId)) return [];
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -639,6 +707,13 @@ export async function deleteMatchFromCloud(userId: string, matchId: string): Pro
       }
       await deleteDoc(matchRef);
       knownCloudMatches.delete(cKey);
+      knownMatchShareIds.delete(cKey);
+      const pendingTimer = pendingShareSyncTimers.get(cKey);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        pendingShareSyncTimers.delete(cKey);
+      }
+      pendingShareSyncLatest.delete(cKey);
     } catch (error) {
       if (!isNetworkOfflineError(error)) {
         handleFirestoreError(error, OperationType.DELETE, path);
@@ -690,6 +765,9 @@ export function subscribeToMatchLock(
         return;
       }
       const data = snap.data() as ScoringLockInfo;
+      if (data.shareId && typeof data.shareId === 'string') {
+        knownMatchShareIds.set(cacheKey(userId, matchDocId), data.shareId);
+      }
       onLockChange({
         scoringDeviceId: data.scoringDeviceId,
         scoringDeviceLabel: data.scoringDeviceLabel,
@@ -759,7 +837,10 @@ export async function loadCloudTournaments(userId: string): Promise<Tournament[]
     const list: Tournament[] = [];
     snap.forEach((d) => {
       knownCloudTournaments.add(cacheKey(userId, d.id));
-      const data = d.data() as { data?: Tournament };
+      const data = d.data() as { data?: Tournament; shareId?: string };
+      if (data.shareId && typeof data.shareId === 'string') {
+        knownTournamentShareIds.set(cacheKey(userId, d.id), data.shareId);
+      }
       if (data.data && data.data.id) {
         list.push(data.data);
       }
@@ -767,7 +848,7 @@ export async function loadCloudTournaments(userId: string): Promise<Tournament[]
     list.sort((a, b) => b.createdAt - a.createdAt);
     return list;
   } catch (error) {
-    if (isNetworkOfflineError(error)) return [];
+    if (isNetworkOfflineError(error) || isStaleSessionError(userId)) return [];
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -782,8 +863,23 @@ export async function deleteTournamentFromCloud(
   const path = `users/${userId}/tournaments/${tDocId}`;
   await trackWrite(async () => {
     try {
-      await deleteDoc(doc(db, 'users', userId, 'tournaments', tDocId));
+      const tourRef = doc(db, 'users', userId, 'tournaments', tDocId);
+      const tourSnap = await getDoc(tourRef);
+      const shareId = tourSnap.exists()
+        ? (tourSnap.data() as { shareId?: string }).shareId
+        : knownTournamentShareIds.get(cKey);
+      if (shareId) {
+        await deleteDoc(doc(db, 'tournamentShares', safeDocId(shareId))).catch(() => {});
+      }
+      await deleteDoc(tourRef);
       knownCloudTournaments.delete(cKey);
+      knownTournamentShareIds.delete(cKey);
+      const pendingTimer = pendingTournamentShareTimers.get(cKey);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        pendingTournamentShareTimers.delete(cKey);
+      }
+      pendingTournamentShareLatest.delete(cKey);
     } catch (error) {
       if (!isNetworkOfflineError(error)) {
         handleFirestoreError(error, OperationType.DELETE, path);
@@ -847,7 +943,7 @@ export async function createOrUpdateShareLink(userId: string, match: Match): Pro
   }
 
   if (!shareId) {
-    shareId = safeDocId(`sh_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`);
+    shareId = generateShareId();
   }
 
   const res = deriveMatchResult(match);
@@ -889,12 +985,85 @@ export async function createOrUpdateShareLink(userId: string, match: Match): Pro
         shareId,
         updatedAt: serverTimestamp(),
       });
+      knownMatchShareIds.set(cKey, shareId);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, sharePath);
     }
   });
 
   return shareId;
+}
+
+const SHARE_SYNC_DEBOUNCE_MS = 800;
+
+async function flushSharedSnapshot(cKey: string): Promise<void> {
+  const entry = pendingShareSyncLatest.get(cKey);
+  pendingShareSyncLatest.delete(cKey);
+  pendingShareSyncTimers.delete(cKey);
+  if (!entry) return;
+
+  const { userId, match } = entry;
+  if (auth.currentUser?.uid !== userId) return;
+  const shareId = knownMatchShareIds.get(cKey);
+  if (!shareId) return;
+
+  const res = deriveMatchResult(match);
+  const cleanSnapshot = stripUndefined(match) as unknown as Record<string, unknown>;
+  const shareRef = doc(db, 'shares', safeDocId(shareId));
+
+  try {
+    await updateDoc(shareRef, {
+      title: buildMatchTitle(match),
+      venue: (match.venue || '').slice(0, 120),
+      dateISO: (match.dateISO || '').slice(0, 20),
+      resultSummary: (res.summary || '').slice(0, 200),
+      snapshot: cleanSnapshot,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isNetworkOfflineError(error) || isStaleSessionError(userId)) return;
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    // If share link was removed remotely, drop from cache so we do not keep retrying
+    if (msg.includes('no document to update') || msg.includes('not-found')) {
+      knownMatchShareIds.delete(cKey);
+      return;
+    }
+    console.warn('Live share sync skipped:', error);
+  }
+}
+
+/**
+ * Automatically keeps an existing read-only share snapshot updated in real time
+ * as the scorer records deliveries, undoes, or updates match details.
+ * Never creates a new share link on its own and debounces rapid taps.
+ */
+export function syncSharedSnapshotIfLinked(
+  userId: string,
+  match: Match,
+  options?: { immediate?: boolean }
+): void {
+  if (!userId || auth.currentUser?.uid !== userId) return;
+  const matchDocId = safeDocId(match.id);
+  const cKey = cacheKey(userId, matchDocId);
+  if (!knownMatchShareIds.has(cKey)) return;
+
+  pendingShareSyncLatest.set(cKey, { userId, match });
+
+  const existingTimer = pendingShareSyncTimers.get(cKey);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    pendingShareSyncTimers.delete(cKey);
+  }
+
+  if (options?.immediate) {
+    void flushSharedSnapshot(cKey);
+    return;
+  }
+
+  const timer = setTimeout(() => {
+    void flushSharedSnapshot(cKey);
+  }, SHARE_SYNC_DEBOUNCE_MS);
+  pendingShareSyncTimers.set(cKey, timer);
 }
 
 export interface LoadedShare {
@@ -904,6 +1073,37 @@ export interface LoadedShare {
   dateISO: string;
   resultSummary: string;
   match: Match;
+  updatedAtMs: number | null;
+  fromCache?: boolean;
+}
+
+function parseLoadedShare(
+  cleanId: string,
+  data: Record<string, unknown>,
+  fromCache?: boolean
+): LoadedShare | null {
+  const snapshot = data.snapshot as Match | undefined;
+  if (!snapshot || !Array.isArray(snapshot.innings) || !Array.isArray(snapshot.teams)) {
+    return null;
+  }
+  const ts = data.updatedAt as { toMillis?: () => number } | undefined;
+  const updatedAtMs =
+    typeof ts?.toMillis === 'function'
+      ? ts.toMillis()
+      : typeof snapshot.updatedAt === 'number'
+      ? snapshot.updatedAt
+      : null;
+
+  return {
+    shareId: cleanId,
+    title: typeof data.title === 'string' ? data.title : buildMatchTitle(snapshot),
+    venue: typeof data.venue === 'string' ? data.venue : snapshot.venue || '',
+    dateISO: typeof data.dateISO === 'string' ? data.dateISO : snapshot.dateISO || '',
+    resultSummary: typeof data.resultSummary === 'string' ? data.resultSummary : '',
+    match: snapshot,
+    updatedAtMs,
+    fromCache,
+  };
 }
 
 export async function loadSharedMatch(shareId: string): Promise<LoadedShare | null> {
@@ -912,24 +1112,469 @@ export async function loadSharedMatch(shareId: string): Promise<LoadedShare | nu
   try {
     const snap = await getDoc(doc(db, 'shares', cleanId));
     if (!snap.exists()) return null;
-    const data = snap.data() as {
-      title: string;
-      venue: string;
-      dateISO: string;
-      resultSummary: string;
-      snapshot: Match;
-    };
-    return {
-      shareId: cleanId,
-      title: data.title,
-      venue: data.venue,
-      dateISO: data.dateISO,
-      resultSummary: data.resultSummary,
-      match: data.snapshot,
-    };
+    return parseLoadedShare(cleanId, snap.data() as Record<string, unknown>, snap.metadata.fromCache);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+/**
+ * Subscribes to real-time updates for a single read-only shared scorecard document.
+ * Does not require sign-in and never exposes private user account fields.
+ */
+export function subscribeToSharedMatch(
+  shareId: string,
+  onUpdate: (data: LoadedShare | null) => void,
+  onError: (error: unknown) => void
+): Unsubscribe {
+  let cleanId: string;
+  try {
+    cleanId = safeDocId(shareId);
+  } catch (error) {
+    onError(error);
+    return () => {};
+  }
+
+  return onSnapshot(
+    doc(db, 'shares', cleanId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const parsed = parseLoadedShare(
+        cleanId,
+        snap.data() as Record<string, unknown>,
+        snap.metadata.fromCache
+      );
+      onUpdate(parsed);
+    },
+    (error) => {
+      onError(error);
+    }
+  );
+}
+
+export interface SharedMatchSummary {
+  matchId: string;
+  status: Match['status'];
+  title: string;
+  venue: string;
+  dateISO: string;
+  activeInningsIndex: number;
+  teamAShort: string;
+  teamBShort: string;
+  inningsScores: Array<{
+    teamId: string;
+    shortName: string;
+    runs: number;
+    wickets: number;
+    oversText: string;
+  }>;
+  currentRunRate: number | null;
+  requiredRunRate: number | null;
+  target: number | null;
+  resultSummary: string;
+  tossSummary: string;
+  updatedAtMs: number;
+}
+
+export interface SharedGroupTable {
+  id: string;
+  label: string;
+  rows: PointsTableRow[];
+}
+
+export interface LoadedTournamentShare {
+  shareId: string;
+  tournamentId: string;
+  name: string;
+  venue: string;
+  tournament: Tournament;
+  matchShares: Record<string, string>;
+  matchSummaries: Record<string, SharedMatchSummary>;
+  groupTables: SharedGroupTable[];
+  leaderboards: {
+    batters: LeaderboardBatter[];
+    bowlers: LeaderboardBowler[];
+  };
+  hasLiveMatch: boolean;
+  updatedAtMs: number | null;
+  fromCache?: boolean;
+}
+
+function buildCompactMatchSummary(match: Match): SharedMatchSummary {
+  const { inningsStates, activeState, result } = deriveMatchState(match);
+  const tossWinner = getTeamById(match, match.toss.winnerTeamId);
+  return {
+    matchId: match.id,
+    status: match.status,
+    title: buildMatchTitle(match),
+    venue: (match.venue || '').slice(0, 120),
+    dateISO: (match.dateISO || '').slice(0, 20),
+    activeInningsIndex: match.activeInningsIndex,
+    teamAShort: match.teams[0].shortName,
+    teamBShort: match.teams[1].shortName,
+    inningsScores: inningsStates.map((st) => ({
+      teamId: st.battingTeamId,
+      shortName: getTeamById(match, st.battingTeamId).shortName,
+      runs: st.totalRuns,
+      wickets: st.wickets,
+      oversText: st.oversText,
+    })),
+    currentRunRate: activeState ? Number(activeState.currentRunRate.toFixed(2)) : null,
+    requiredRunRate:
+      activeState && activeState.requiredRunRate !== null
+        ? Number(activeState.requiredRunRate.toFixed(2))
+        : null,
+    target: activeState?.target ?? null,
+    resultSummary: (result.summary || '').slice(0, 200),
+    tossSummary: `${tossWinner.name} chose to ${match.toss.decision} first`.slice(0, 140),
+    updatedAtMs: Date.now(),
+  };
+}
+
+function buildTournamentShareData(
+  tournament: Tournament,
+  allMatches: Match[],
+  matchShares: Record<string, string>
+) {
+  const synced = syncTournamentBracket(tournament, allMatches);
+  const matchMap = new Map(allMatches.map((m) => [m.id, m]));
+  const tourMatches: Match[] = [];
+  const seenIds = new Set<string>();
+
+  for (const fix of synced.fixtures) {
+    if (fix.matchId && !seenIds.has(fix.matchId)) {
+      const m = matchMap.get(fix.matchId);
+      if (m) {
+        tourMatches.push(m);
+        seenIds.add(m.id);
+      }
+    }
+  }
+  for (const m of allMatches) {
+    if (m.tournamentId === synced.id && !seenIds.has(m.id)) {
+      tourMatches.push(m);
+      seenIds.add(m.id);
+    }
+  }
+
+  const matchSummaries: Record<string, SharedMatchSummary> = {};
+  let hasLiveMatch = false;
+  for (const m of tourMatches) {
+    matchSummaries[m.id] = buildCompactMatchSummary(m);
+    if (m.status === 'live' || m.status === 'innings_break') {
+      hasLiveMatch = true;
+    }
+  }
+
+  const groupTables: SharedGroupTable[] =
+    synced.format === 'knockout'
+      ? []
+      : synced.groups && synced.groups.length > 0
+      ? synced.groups.slice(0, 16).map((grp) => ({
+          id: grp.id,
+          label: grp.label,
+          rows: calculatePointsTable(synced, allMatches, grp.id),
+        }))
+      : [
+          {
+            id: 'default',
+            label: 'Points Table',
+            rows: calculatePointsTable(synced, allMatches),
+          },
+        ];
+
+  const lb = calculateTournamentLeaderboards(synced, allMatches);
+  const leaderboards = {
+    batters: lb.batters.slice(0, 15),
+    bowlers: lb.bowlers.slice(0, 15),
+  };
+
+  return {
+    synced,
+    tourMatches,
+    name: (synced.name || 'Tournament').slice(0, 120),
+    venue: (synced.venue || '').slice(0, 120),
+    tournament: stripUndefined(synced) as unknown as Record<string, unknown>,
+    matchShares: stripUndefined(matchShares) as unknown as Record<string, unknown>,
+    matchSummaries: stripUndefined(matchSummaries) as unknown as Record<string, unknown>,
+    groupTables: stripUndefined(groupTables) as unknown as Array<Record<string, unknown>>,
+    leaderboards: stripUndefined(leaderboards) as unknown as Record<string, unknown>,
+    hasLiveMatch,
+  };
+}
+
+/**
+ * Creates or updates a single public read-only link for an entire tournament.
+ * Automatically publishes/updates read-only share snapshots for all linked tournament matches
+ * so viewers can open any live or completed match scorecard from one shared link.
+ */
+export async function createOrUpdateTournamentShareLink(
+  userId: string,
+  tournament: Tournament,
+  allMatches: Match[]
+): Promise<string> {
+  assertCurrentUserUid(userId);
+  const tDocId = safeDocId(tournament.id);
+  const cKey = cacheKey(userId, tDocId);
+  const tourRef = doc(db, 'users', userId, 'tournaments', tDocId);
+
+  let shareId = knownTournamentShareIds.get(cKey) || '';
+  if (!shareId) {
+    try {
+      const tourSnap = await getDoc(tourRef);
+      if (tourSnap.exists()) {
+        const existing = (tourSnap.data() as { shareId?: string }).shareId;
+        if (existing) shareId = existing;
+      }
+    } catch (error) {
+      if (!isNetworkOfflineError(error)) {
+        handleFirestoreError(error, OperationType.GET, `users/${userId}/tournaments/${tDocId}`);
+      }
+    }
+  }
+  if (!shareId) {
+    shareId = generateShareId();
+  }
+
+  const sharePath = `tournamentShares/${shareId}`;
+  await trackWrite(async () => {
+    try {
+      if (!knownCloudTournaments.has(cKey)) {
+        await saveTournamentToCloud(userId, tournament);
+      }
+
+      // Ensure every match in this tournament has a linked read-only share snapshot
+      const relatedMatches = allMatches.filter(
+        (m) =>
+          m.tournamentId === tournament.id ||
+          tournament.fixtures.some((f) => f.matchId === m.id)
+      );
+      const matchShares: Record<string, string> = {};
+      for (const m of relatedMatches) {
+        if (auth.currentUser?.uid !== userId) return;
+        const mShareId = await createOrUpdateShareLink(userId, m);
+        matchShares[m.id] = mShareId;
+      }
+
+      const payload = buildTournamentShareData(tournament, allMatches, matchShares);
+      const shareRef = doc(db, 'tournamentShares', safeDocId(shareId));
+      const shareSnap = await getDoc(shareRef);
+
+      if (!shareSnap.exists()) {
+        await setDoc(shareRef, {
+          ownerId: userId,
+          tournamentId: tDocId,
+          name: payload.name,
+          venue: payload.venue,
+          tournament: payload.tournament,
+          matchShares: payload.matchShares,
+          matchSummaries: payload.matchSummaries,
+          groupTables: payload.groupTables,
+          leaderboards: payload.leaderboards,
+          hasLiveMatch: payload.hasLiveMatch,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(shareRef, {
+          name: payload.name,
+          venue: payload.venue,
+          tournament: payload.tournament,
+          matchShares: payload.matchShares,
+          matchSummaries: payload.matchSummaries,
+          groupTables: payload.groupTables,
+          leaderboards: payload.leaderboards,
+          hasLiveMatch: payload.hasLiveMatch,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await updateDoc(tourRef, {
+        shareId,
+        updatedAt: serverTimestamp(),
+      });
+      knownTournamentShareIds.set(cKey, shareId);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, sharePath);
+    }
+  });
+
+  return shareId;
+}
+
+const TOURNAMENT_SHARE_SYNC_DEBOUNCE_MS = 900;
+
+async function flushTournamentShare(cKey: string): Promise<void> {
+  const entry = pendingTournamentShareLatest.get(cKey);
+  pendingTournamentShareLatest.delete(cKey);
+  pendingTournamentShareTimers.delete(cKey);
+  if (!entry) return;
+
+  const { userId, tournament, matches } = entry;
+  if (auth.currentUser?.uid !== userId) return;
+  const shareId = knownTournamentShareIds.get(cKey);
+  if (!shareId) return;
+
+  try {
+    // Ensure every match linked to this shared tournament has a read-only share ID
+    const relatedMatches = matches.filter(
+      (m) =>
+        m.tournamentId === tournament.id ||
+        tournament.fixtures.some((f) => f.matchId === m.id)
+    );
+    const matchShares: Record<string, string> = {};
+    for (const m of relatedMatches) {
+      if (auth.currentUser?.uid !== userId) return;
+      const existingMatchShareId = getKnownShareId(userId, m.id);
+      if (existingMatchShareId) {
+        matchShares[m.id] = existingMatchShareId;
+      } else {
+        // Brand-new match started in a shared tournament -> auto-publish its read-only share link!
+        const created = await createOrUpdateShareLink(userId, m);
+        matchShares[m.id] = created;
+      }
+    }
+
+    const payload = buildTournamentShareData(tournament, matches, matchShares);
+    await updateDoc(doc(db, 'tournamentShares', safeDocId(shareId)), {
+      name: payload.name,
+      venue: payload.venue,
+      tournament: payload.tournament,
+      matchShares: payload.matchShares,
+      matchSummaries: payload.matchSummaries,
+      groupTables: payload.groupTables,
+      leaderboards: payload.leaderboards,
+      hasLiveMatch: payload.hasLiveMatch,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isNetworkOfflineError(error) || isStaleSessionError(userId)) return;
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('no document to update') || msg.includes('not-found')) {
+      knownTournamentShareIds.delete(cKey);
+      return;
+    }
+    console.warn('Live tournament share sync skipped:', error);
+  }
+}
+
+/**
+ * Automatically keeps an existing shared tournament hub updated in real time
+ * when fixtures, standings, or any tournament match changes.
+ * Never creates a tournament share link unless the organiser already created one.
+ */
+export function syncTournamentShareIfLinked(
+  userId: string,
+  tournament: Tournament,
+  allMatches: Match[],
+  options?: { immediate?: boolean }
+): void {
+  if (!userId || auth.currentUser?.uid !== userId) return;
+  const tDocId = safeDocId(tournament.id);
+  const cKey = cacheKey(userId, tDocId);
+  if (!knownTournamentShareIds.has(cKey)) return;
+
+  pendingTournamentShareLatest.set(cKey, { userId, tournament, matches: allMatches });
+
+  const existingTimer = pendingTournamentShareTimers.get(cKey);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    pendingTournamentShareTimers.delete(cKey);
+  }
+
+  if (options?.immediate) {
+    void flushTournamentShare(cKey);
+    return;
+  }
+
+  const timer = setTimeout(() => {
+    void flushTournamentShare(cKey);
+  }, TOURNAMENT_SHARE_SYNC_DEBOUNCE_MS);
+  pendingTournamentShareTimers.set(cKey, timer);
+}
+
+function parseLoadedTournamentShare(
+  cleanId: string,
+  data: Record<string, unknown>,
+  fromCache?: boolean
+): LoadedTournamentShare | null {
+  const tournament = data.tournament as Tournament | undefined;
+  if (!tournament || !Array.isArray(tournament.fixtures) || !Array.isArray(tournament.teams)) {
+    return null;
+  }
+  const ts = data.updatedAt as { toMillis?: () => number } | undefined;
+  const updatedAtMs = typeof ts?.toMillis === 'function' ? ts.toMillis() : null;
+
+  return {
+    shareId: cleanId,
+    tournamentId: typeof data.tournamentId === 'string' ? data.tournamentId : tournament.id,
+    name: typeof data.name === 'string' ? data.name : tournament.name || 'Tournament',
+    venue: typeof data.venue === 'string' ? data.venue : tournament.venue || '',
+    tournament,
+    matchShares:
+      data.matchShares && typeof data.matchShares === 'object'
+        ? (data.matchShares as Record<string, string>)
+        : {},
+    matchSummaries:
+      data.matchSummaries && typeof data.matchSummaries === 'object'
+        ? (data.matchSummaries as Record<string, SharedMatchSummary>)
+        : {},
+    groupTables: Array.isArray(data.groupTables) ? (data.groupTables as SharedGroupTable[]) : [],
+    leaderboards:
+      data.leaderboards && typeof data.leaderboards === 'object'
+        ? {
+            batters: Array.isArray((data.leaderboards as { batters?: unknown }).batters)
+              ? ((data.leaderboards as { batters: LeaderboardBatter[] }).batters)
+              : [],
+            bowlers: Array.isArray((data.leaderboards as { bowlers?: unknown }).bowlers)
+              ? ((data.leaderboards as { bowlers: LeaderboardBowler[] }).bowlers)
+              : [],
+          }
+        : { batters: [], bowlers: [] },
+    hasLiveMatch: data.hasLiveMatch === true,
+    updatedAtMs,
+    fromCache,
+  };
+}
+
+/**
+ * Subscribes to real-time updates for a single read-only shared tournament hub document.
+ * Does not require sign-in and never exposes private user account fields.
+ */
+export function subscribeToSharedTournament(
+  shareId: string,
+  onUpdate: (data: LoadedTournamentShare | null) => void,
+  onError: (error: unknown) => void
+): Unsubscribe {
+  let cleanId: string;
+  try {
+    cleanId = safeDocId(shareId);
+  } catch (error) {
+    onError(error);
+    return () => {};
+  }
+
+  return onSnapshot(
+    doc(db, 'tournamentShares', cleanId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const parsed = parseLoadedTournamentShare(
+        cleanId,
+        snap.data() as Record<string, unknown>,
+        snap.metadata.fromCache
+      );
+      onUpdate(parsed);
+    },
+    (error) => {
+      onError(error);
+    }
+  );
 }
 
 export async function deleteAllUserCloudData(userId: string): Promise<void> {
@@ -956,10 +1601,19 @@ export async function deleteAllUserCloudData(userId: string): Promise<void> {
     await deleteDoc(m.ref);
   }
 
+  // Delete tournaments and their referenced read-only tournament share links
+  const toursSnap = await getDocs(collection(db, `users/${userId}/tournaments`));
+  for (const t of toursSnap.docs) {
+    const shareId = (t.data() as { shareId?: string }).shareId;
+    if (shareId) {
+      await deleteDoc(doc(db, 'tournamentShares', safeDocId(shareId))).catch(() => {});
+    }
+    await deleteDoc(t.ref);
+  }
+
   await deleteCollectionDocs(`users/${userId}/teams`);
   await deleteCollectionDocs(`users/${userId}/players`);
   await deleteCollectionDocs(`users/${userId}/venues`);
-  await deleteCollectionDocs(`users/${userId}/tournaments`);
   await deleteCollectionDocs(`users/${userId}/private`);
   await deleteDoc(doc(db, 'users', userId));
 
