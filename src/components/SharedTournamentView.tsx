@@ -4,7 +4,9 @@ import {
   ChevronRight,
   ClipboardList,
   Loader2,
+  Moon,
   ShieldAlert,
+  Sun,
   Trophy,
   WifiOff,
 } from 'lucide-react';
@@ -21,6 +23,8 @@ import { SharedMatchView } from './SharedMatchView';
 
 interface SharedTournamentViewProps {
   shareId: string;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onExit: () => void;
 }
 
@@ -146,6 +150,8 @@ function groupKnockoutRounds(tournament: Tournament) {
 
 export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
   shareId,
+  theme,
+  onToggleTheme,
   onExit,
 }) => {
   const [data, setData] = useState<LoadedTournamentShare | null>(null);
@@ -262,6 +268,8 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
       <SharedMatchView
         shareId={openMatchShareId}
         backLabel="Back to tournament"
+        theme={theme}
+        onToggleTheme={onToggleTheme}
         onExit={() => setOpenMatchShareId(null)}
       />
     );
@@ -379,6 +387,17 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
           <span className="text-xs font-semibold text-[var(--ink-muted)] hidden sm:inline truncate">
             Read-only
           </span>
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors shrink-0"
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          )}
         </div>
       </header>
 
