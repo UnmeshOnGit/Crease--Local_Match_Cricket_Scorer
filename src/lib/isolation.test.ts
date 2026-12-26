@@ -262,4 +262,13 @@ test('Firestore security rules enforce strict request.auth.uid == userId and con
   assert.ok(rules.includes("!('ownerEmail' in data)"));
   assert.ok(rules.includes("!('password' in data)"));
   assert.ok(rules.includes("!('phone' in data)"));
+
+  // Tournament shares collection must disallow list, forbid PII fields, and require ownerId == request.auth.uid for writes
+  const tSharesIdx = rules.indexOf('match /tournamentShares/{shareId}');
+  assert.ok(tSharesIdx > -1, 'Missing rule block: match /tournamentShares/{shareId}');
+  const tSharesSection = rules.slice(tSharesIdx);
+  assert.match(tSharesSection, /allow\s+list:\s*if\s+false;/);
+  assert.match(tSharesSection, /allow\s+get:\s*if\s+isValidId\(shareId\);/);
+  assert.match(tSharesSection, /incoming\(\)\.ownerId\s*==\s*request\.auth\.uid/);
+  assert.match(tSharesSection, /existing\(\)\.ownerId\s*==\s*request\.auth\.uid/);
 });
