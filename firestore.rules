@@ -1,0 +1,310 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.displayName is string && data.displayName.size() <= 120
+        && !('email' in data)
+        && !('password' in data)
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('activeDeviceId' in data) || (data.activeDeviceId is string && data.activeDeviceId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.email is string && data.email.size() <= 254
+        && !('password' in data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeam(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 80
+        && data.shortName is string && data.shortName.size() <= 12
+        && (!('playerCount' in data) || (data.playerCount is number && data.playerCount >= 0 && data.playerCount <= 11))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayer(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 80
+        && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
+        && (!('isCaptain' in data) || data.isCaptain is bool)
+        && (!('isWicketkeeper' in data) || data.isWicketkeeper is bool)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVenue(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMatch(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() <= 160
+        && data.venue is string && data.venue.size() <= 120
+        && data.dateISO is string && data.dateISO.size() <= 20
+        && data.status in ['setup', 'opening', 'live', 'innings_break', 'completed']
+        && data.activeInningsIndex is number && data.activeInningsIndex >= 0 && data.activeInningsIndex <= 20
+        && (!('scoringDeviceId' in data) || (data.scoringDeviceId is string && data.scoringDeviceId.size() <= 128))
+        && (!('scoringDeviceLabel' in data) || (data.scoringDeviceLabel is string && data.scoringDeviceLabel.size() <= 80))
+        && (!('scoringLockAtMs' in data) || data.scoringLockAtMs is number)
+        && (!('shareId' in data) || (data.shareId is string && data.shareId.size() <= 128))
+        && (!('meta' in data) || data.meta is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDelivery(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.inningsIndex is number && data.inningsIndex >= 0 && data.inningsIndex <= 20
+        && data.sequence is number && data.sequence >= 0 && data.sequence <= 5000
+        && data.eventId is string && data.eventId.size() > 0 && data.eventId.size() <= 128
+        && data.kind is string && data.kind.size() > 0 && data.kind.size() <= 32
+        && data.event is map
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTournament(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.venue is string && data.venue.size() <= 120
+        && data.data is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShare(data) {
+      return data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.matchId is string && data.matchId.size() > 0 && data.matchId.size() <= 128
+        && data.title is string && data.title.size() <= 160
+        && data.venue is string && data.venue.size() <= 120
+        && data.dateISO is string && data.dateISO.size() <= 20
+        && data.resultSummary is string && data.resultSummary.size() <= 200
+        && data.snapshot is map
+        && !('email' in data)
+        && !('ownerEmail' in data)
+        && !('password' in data)
+        && !('phone' in data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // User Profile (no email or password stored here)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'displayName', 'photoURL', 'activeDeviceId', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'activeDeviceId', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Private PII doc (owner only, never passwords)
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(docId)
+          && isOwner(userId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'email', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'email', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId)
+          && isOwner(userId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
+
+      // Teams
+      match /teams/{teamId} {
+        allow get: if isValidId(userId) && isValidId(teamId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(teamId)
+          && isOwner(userId)
+          && isValidTeam(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'name', 'shortName', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'name', 'shortName', 'playerCount', 'updatedAt'])
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(teamId)
+          && isOwner(userId)
+          && isValidTeam(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shortName', 'playerCount', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(teamId) && isOwner(userId);
+      }
+
+      // Players
+      match /players/{playerId} {
+        allow get: if isValidId(userId) && isValidId(playerId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(playerId)
+          && isOwner(userId)
+          && isValidPlayer(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'name', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'teamId', 'name', 'isCaptain', 'isWicketkeeper', 'updatedAt'])
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(playerId)
+          && isOwner(userId)
+          && isValidPlayer(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['teamId', 'name', 'isCaptain', 'isWicketkeeper', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(playerId) && isOwner(userId);
+      }
+
+      // Venues
+      match /venues/{venueId} {
+        allow get: if isValidId(userId) && isValidId(venueId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(venueId)
+          && isOwner(userId)
+          && isValidVenue(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'name', 'createdAt'])
+          && incoming().keys().hasOnly(['ownerId', 'name', 'createdAt'])
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(venueId) && isOwner(userId);
+      }
+
+      // Tournaments
+      match /tournaments/{tournamentId} {
+        allow get: if isValidId(userId) && isValidId(tournamentId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(tournamentId)
+          && isOwner(userId)
+          && isValidTournament(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'name', 'venue', 'data', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'name', 'venue', 'data', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(tournamentId)
+          && isOwner(userId)
+          && isValidTournament(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'venue', 'data', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(tournamentId) && isOwner(userId);
+      }
+
+      // Matches + per-delivery subcollection
+      match /matches/{matchId} {
+        allow get: if isValidId(userId) && isValidId(matchId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(matchId)
+          && isOwner(userId)
+          && isValidMatch(incoming(), userId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'venue', 'dateISO', 'status', 'activeInningsIndex', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'venue', 'dateISO', 'status', 'activeInningsIndex', 'scoringDeviceId', 'scoringDeviceLabel', 'scoringLockAtMs', 'shareId', 'meta', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(matchId)
+          && isOwner(userId)
+          && isValidMatch(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'venue', 'dateISO', 'status', 'activeInningsIndex', 'scoringDeviceId', 'scoringDeviceLabel', 'scoringLockAtMs', 'shareId', 'meta', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(matchId) && isOwner(userId);
+
+        match /deliveries/{deliveryId} {
+          allow get: if isValidId(userId) && isValidId(matchId) && isValidId(deliveryId) && isOwner(userId);
+          allow list: if isValidId(userId) && isValidId(matchId) && isOwner(userId);
+          allow create: if isValidId(userId) && isValidId(matchId) && isValidId(deliveryId)
+            && isOwner(userId)
+            && isValidDelivery(incoming(), userId)
+            && incoming().keys().hasAll(['ownerId', 'inningsIndex', 'sequence', 'eventId', 'kind', 'event', 'createdAt'])
+            && incoming().keys().hasOnly(['ownerId', 'inningsIndex', 'sequence', 'eventId', 'kind', 'event', 'createdAt'])
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/matches/$(matchId));
+          allow update: if isValidId(userId) && isValidId(matchId) && isValidId(deliveryId)
+            && isOwner(userId)
+            && isValidDelivery(incoming(), userId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['event', 'kind', 'sequence', 'inningsIndex']);
+          allow delete: if isValidId(userId) && isValidId(matchId) && isValidId(deliveryId) && isOwner(userId);
+        }
+      }
+    }
+
+    // Public read-only match share snapshots (NO email addresses, NO list scraping)
+    match /shares/{shareId} {
+      allow get: if isValidId(shareId);
+      allow list: if false;
+      allow create: if isValidId(shareId)
+        && isSignedIn()
+        && isValidShare(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().keys().hasAll(['ownerId', 'matchId', 'title', 'venue', 'dateISO', 'resultSummary', 'snapshot', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'matchId', 'title', 'venue', 'dateISO', 'resultSummary', 'snapshot', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/matches/$(incoming().matchId));
+      allow update: if isValidId(shareId)
+        && isSignedIn()
+        && isValidShare(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().matchId == existing().matchId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'venue', 'dateISO', 'resultSummary', 'snapshot', 'updatedAt']);
+      allow delete: if isValidId(shareId)
+        && isSignedIn()
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

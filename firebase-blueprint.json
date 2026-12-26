@@ -1,0 +1,173 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe user profile stored without email or password.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "activeDeviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated private PII document for the account owner only.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "createdAt", "updatedAt"]
+    },
+    "TeamDoc": {
+      "title": "TeamDoc",
+      "description": "Saved cricket team belonging to a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 80 },
+        "shortName": { "type": "string", "maxLength": 12 },
+        "playerCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "shortName", "updatedAt"]
+    },
+    "PlayerDoc": {
+      "title": "PlayerDoc",
+      "description": "Saved cricket player record belonging to a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teamId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 80 },
+        "isCaptain": { "type": "boolean" },
+        "isWicketkeeper": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "updatedAt"]
+    },
+    "VenueDoc": {
+      "title": "VenueDoc",
+      "description": "Saved cricket venue name belonging to a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "createdAt"]
+    },
+    "MatchDoc": {
+      "title": "MatchDoc",
+      "description": "Match metadata and single-device scoring lock; deliveries live in subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "venue": { "type": "string", "maxLength": 120 },
+        "dateISO": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["setup", "opening", "live", "innings_break", "completed"] },
+        "activeInningsIndex": { "type": "number" },
+        "scoringDeviceId": { "type": "string", "maxLength": 128 },
+        "scoringDeviceLabel": { "type": "string", "maxLength": 80 },
+        "scoringLockAtMs": { "type": "number" },
+        "shareId": { "type": "string", "maxLength": 128 },
+        "meta": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "venue", "dateISO", "status", "activeInningsIndex", "createdAt", "updatedAt"]
+    },
+    "DeliveryDoc": {
+      "title": "DeliveryDoc",
+      "description": "Single delivery or innings event stored individually to stay well under document limits.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inningsIndex": { "type": "number" },
+        "sequence": { "type": "number" },
+        "eventId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "maxLength": 32 },
+        "event": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "inningsIndex", "sequence", "eventId", "kind", "event", "createdAt"]
+    },
+    "TournamentDoc": {
+      "title": "TournamentDoc",
+      "description": "Tournament configuration, groups, fixtures, and points system owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "venue": { "type": "string", "maxLength": 120 },
+        "data": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "venue", "data", "createdAt", "updatedAt"]
+    },
+    "ShareSnapshot": {
+      "title": "ShareSnapshot",
+      "description": "Read-only public match snapshot containing no email or private PII.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "matchId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "venue": { "type": "string", "maxLength": 120 },
+        "dateISO": { "type": "string", "maxLength": 20 },
+        "resultSummary": { "type": "string", "maxLength": 200 },
+        "snapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "matchId", "title", "venue", "dateISO", "resultSummary", "snapshot", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile without email or password."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-only private account metadata such as email."
+    },
+    "/users/{userId}/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/TeamDoc" },
+      "description": "Saved user teams."
+    },
+    "/users/{userId}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerDoc" },
+      "description": "Saved user players."
+    },
+    "/users/{userId}/venues/{venueId}": {
+      "schema": { "$ref": "#/entities/VenueDoc" },
+      "description": "Saved user venues."
+    },
+    "/users/{userId}/tournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/TournamentDoc" },
+      "description": "Saved user tournaments."
+    },
+    "/users/{userId}/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchDoc" },
+      "description": "User match headers and single-device scoring lock."
+    },
+    "/users/{userId}/matches/{matchId}/deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DeliveryDoc" },
+      "description": "Per-delivery event documents for each match."
+    },
+    "/shares/{shareId}": {
+      "schema": { "$ref": "#/entities/ShareSnapshot" },
+      "description": "Public read-only match scorecard snapshots with no email addresses."
+    }
+  }
+}
