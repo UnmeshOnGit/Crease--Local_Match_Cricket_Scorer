@@ -4,7 +4,9 @@ import {
   BarChart3,
   ClipboardList,
   Loader2,
+  Moon,
   ShieldAlert,
+  Sun,
   WifiOff,
 } from 'lucide-react';
 import { deriveMatchState, formatRate, getPlayerName, getTeamById } from '../engine/rules';
@@ -16,6 +18,8 @@ import { MatchCharts } from './MatchCharts';
 interface SharedMatchViewProps {
   shareId: string;
   backLabel?: string;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onExit: () => void;
 }
 
@@ -48,6 +52,8 @@ function formatUpdatedTime(ms: number | null): string | null {
 export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
   shareId,
   backLabel = 'Crease',
+  theme,
+  onToggleTheme,
   onExit,
 }) => {
   const [data, setData] = useState<LoadedShare | null>(null);
@@ -232,6 +238,17 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
           <span className="text-xs font-semibold text-[var(--ink-muted)] hidden sm:inline truncate">
             Read-only
           </span>
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors shrink-0"
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          )}
         </div>
       </header>
 
