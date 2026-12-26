@@ -29,6 +29,7 @@ import { ProfileMenu } from './components/ProfileMenu';
 import { ScorecardView } from './components/ScorecardView';
 import { ScoringDashboard } from './components/ScoringDashboard';
 import { SharedMatchView } from './components/SharedMatchView';
+import { SharedTournamentView } from './components/SharedTournamentView';
 import { TournamentsView } from './components/TournamentsView';
 import {
   createNextSuperOverPair,
@@ -56,6 +57,7 @@ import {
   claimScoringLock,
   clearSyncCaches,
   createOrUpdateShareLink,
+  createOrUpdateTournamentShareLink,
   deleteDeliveryFromCloud,
   deleteMatchFromCloud,
   deleteTournamentFromCloud,
@@ -71,6 +73,8 @@ import {
   ScoringLockInfo,
   subscribeSyncState,
   subscribeToMatchLock,
+  syncSharedSnapshotIfLinked,
+  syncTournamentShareIfLinked,
   SyncState,
   unsubscribeAllListeners,
   upsertUserProfile,
@@ -121,7 +125,18 @@ export default function App() {
     }
   }, []);
 
+  const tournamentShareIdParam = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('tournament');
+    } catch {
+      return null;
+    }
+  }, []);
+
   const [shareId, setShareId] = useState<string | null>(shareIdParam);
+  const [tournamentShareId, setTournamentShareId] = useState<string | null>(
+    tournamentShareIdParam
+  );
   const [verifyParams, setVerifyParams] = useState(() => getEmailVerificationUrlParams());
   const [pendingVerificationOpen, setPendingVerificationOpen] = useState(false);
   const [verifySendState, setVerifySendState] = useState<{
@@ -150,6 +165,8 @@ export default function App() {
   // Share link state for scorecard/result views
   const [shareBusy, setShareBusy] = useState(false);
   const [shareUrlCopied, setShareUrlCopied] = useState('');
+  const [tourShareBusy, setTourShareBusy] = useState(false);
+  const [tourShareUrlCopied, setTourShareUrlCopied] = useState('');
 
   // Single-device scoring lock
   const myDeviceId = useMemo(() => getOrCreateDeviceId(), []);
@@ -274,15 +291,22 @@ export default function App() {
       setAuthReady(true);
 
       try {
+        if (epoch !== authSessionEpochRef.current || auth.currentUser?.uid !== nextUser.uid) {
+          return;
+        }
         await upsertUserProfile(nextUser);
-        if (epoch !== authSessionEpochRef.current) return;
+        if (epoch !== authSessionEpochRef.current || auth.currentUser?.uid !== nextUser.uid) {
+          return;
+        }
 
         const [cloudMatches, cloudTournaments, cloudVenues] = await Promise.all([
           loadCloudMatches(nextUser.uid),
           loadCloudTournaments(nextUser.uid),
           loadCloudVenues(nextUser.uid),
         ]);
-        if (epoch !== authSessionEpochRef.current) return;
+        if (epoch !== authSessionEpochRef.current || auth.currentUser?.uid !== nextUser.uid) {
+          return;
+        }
 
         // Merge ONLY this user's cloud data with this user's own uid-scoped offline cache
         const mergedMatchMap = new Map<string, Match>();
@@ -340,6 +364,9 @@ export default function App() {
           }
         }
       } catch (err) {
+        if (epoch !== authSessionEpochRef.current || auth.currentUser?.uid !== nextUser.uid) {
+          return;
+        }
         console.error('Initial cloud sync failed:', err);
       }
     });
@@ -479,6 +506,12 @@ export default function App() {
       }).catch(() => {});
     }
 
+    if (user) {
+      syncSharedSnapshotIfLinked(user.uid, nextMatch, {
+        immediate: nextMatch.status === 'completed' || nextMatch.status === 'innings_break',
+      });
+    }
+
     if (nextMatch.tournamentId && nextMatch.fixtureId) {
       const tour = tournaments.find((t) => t.id === nextMatch.tournamentId);
       if (tour) {
@@ -500,6 +533,9 @@ export default function App() {
         setTournaments(upsertTournament(updatedTour, currentScope));
         if (user) {
           saveTournamentToCloud(user.uid, updatedTour).catch(() => {});
+          syncTournamentShareIfLinked(user.uid, updatedTour, nextList, {
+            immediate: nextMatch.status === 'completed' || nextMatch.status === 'innings_break',
+          });
         }
       }
     }
@@ -721,6 +757,7 @@ export default function App() {
     setTournaments(upsertTournament(t, currentScope));
     if (user) {
       saveTournamentToCloud(user.uid, t).catch(() => {});
+      syncTournamentShareIfLinked(user.uid, t, matches);
     }
   };
 
@@ -754,6 +791,44 @@ export default function App() {
       setShareBusy(false);
     }
   };
+
+  const handleCreateTournamentShareLink = async (tournament: Tournament) => {
+    if (!user) {
+      upgradingFromGuestRef.current = guestMode;
+      setAuthInitialMode('signup');
+      setAuthViewOpen(true);
+      return;
+    }
+    setTourShareBusy(true);
+    try {
+      const sid = await createOrUpdateTournamentShareLink(user.uid, tournament, matches);
+      const url = `${window.location.origin}${window.location.pathname}?tournament=${sid}`;
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        // Ignore clipboard failure
+      }
+      setTourShareUrlCopied(url);
+      window.setTimeout(() => setTourShareUrlCopied(''), 6000);
+    } finally {
+      setTourShareBusy(false);
+    }
+  };
+
+  // Public shared tournament hub route (no auth needed)
+  if (tournamentShareId) {
+    return (
+      <SharedTournamentView
+        shareId={tournamentShareId}
+        onExit={() => {
+          setTournamentShareId(null);
+          const url = new URL(window.location.href);
+          url.searchParams.delete('tournament');
+          window.history.replaceState({}, '', url.toString());
+        }}
+      />
+    );
+  }
 
   // Public shared scorecard route (no auth needed)
   if (shareId) {
@@ -1267,6 +1342,9 @@ export default function App() {
             onDeleteTournament={handleDeleteTournament}
             onStartFixture={handleStartFixture}
             onOpenMatch={handleResumeMatch}
+            onShareTournament={handleCreateTournamentShareLink}
+            tournamentShareBusy={tourShareBusy}
+            tournamentShareUrlCopied={tourShareUrlCopied}
             onBack={() => setScreen('home')}
           />
         )}
