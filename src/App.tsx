@@ -820,6 +820,8 @@ export default function App() {
     return (
       <SharedTournamentView
         shareId={tournamentShareId}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         onExit={() => {
           setTournamentShareId(null);
           const url = new URL(window.location.href);
@@ -835,6 +837,8 @@ export default function App() {
     return (
       <SharedMatchView
         shareId={shareId}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         onExit={() => {
           setShareId(null);
           const url = new URL(window.location.href);
