@@ -108,6 +108,7 @@
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "maxLength": 120 },
         "venue": { "type": "string", "maxLength": 120 },
+        "shareId": { "type": "string", "maxLength": 128 },
         "data": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -130,6 +131,26 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "matchId", "title", "venue", "dateISO", "resultSummary", "snapshot", "createdAt", "updatedAt"]
+    },
+    "TournamentShareSnapshot": {
+      "title": "TournamentShareSnapshot",
+      "description": "Read-only public tournament hub snapshot with fixtures, live match summaries, linked match share IDs, standings, and stats (no email or private PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tournamentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "venue": { "type": "string", "maxLength": 120 },
+        "tournament": { "type": "object" },
+        "matchShares": { "type": "object" },
+        "matchSummaries": { "type": "object" },
+        "groupTables": { "type": "array" },
+        "leaderboards": { "type": "object" },
+        "hasLiveMatch": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "tournamentId", "name", "venue", "tournament", "matchShares", "matchSummaries", "groupTables", "leaderboards", "hasLiveMatch", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -168,6 +189,10 @@
     "/shares/{shareId}": {
       "schema": { "$ref": "#/entities/ShareSnapshot" },
       "description": "Public read-only match scorecard snapshots with no email addresses."
+    },
+    "/tournamentShares/{shareId}": {
+      "schema": { "$ref": "#/entities/TournamentShareSnapshot" },
+      "description": "Public read-only tournament hub snapshots linking to live match scorecards with no email addresses."
     }
   }
 }
