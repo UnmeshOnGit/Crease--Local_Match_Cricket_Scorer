@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight, AlertTriangle, Check, X } from 'lucide-react';
 import {
   computeRunOutPositions,
@@ -47,38 +47,176 @@ const SheetShell: React.FC<SheetShellProps> = ({
   onClose,
   hideClose = false,
   children,
-}) => (
-  <div
-    className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-[2px] p-0 sm:p-4"
-    onClick={hideClose ? undefined : onClose}
-  >
+}) => {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const getControls = (): HTMLElement[] => {
+      const root = bodyRef.current;
+      if (!root) return [];
+      const raw = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]):not([aria-label="Close"]), select:not([disabled]), input:not([disabled]), textarea:not([disabled])'
+        )
+      );
+      return raw.filter((el) => el.offsetParent !== null);
+    };
+
+    const frame = window.requestAnimationFrame(() => {
+      const controls = getControls();
+      const initial =
+        controls.find((el) => el.matches('[data-kb-option="true"][aria-pressed="true"]')) ??
+        controls.find((el) => el.matches('[data-kb-option="true"]')) ??
+        controls[0];
+      initial?.focus({ preventScroll: false });
+    });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (!hideClose) {
+          e.preventDefault();
+          e.stopPropagation();
+          onCloseRef.current();
+        }
+        return;
+      }
+
+      const root = bodyRef.current;
+      if (!root) return;
+      const active = document.activeElement as HTMLElement | null;
+
+      // Arrow keys navigate smoothly across selectable options and controls
+      if (
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowLeft'
+      ) {
+        const tag = active?.tagName;
+        // Let native dropdown selection keep Up/Down arrows
+        if (tag === 'SELECT' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+          return;
+        }
+        // Let text/number inputs keep Left/Right cursor editing
+        if (
+          (tag === 'INPUT' || tag === 'TEXTAREA') &&
+          (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+        ) {
+          return;
+        }
+        // Let textarea keep Up/Down line movement
+        if (tag === 'TEXTAREA') return;
+
+        const controls = getControls();
+        if (controls.length === 0) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        const idx = active ? controls.indexOf(active) : -1;
+        const delta = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+        const nextIdx =
+          idx === -1
+            ? delta > 0
+              ? 0
+              : controls.length - 1
+            : (idx + delta + controls.length) % controls.length;
+        const nextEl = controls[nextIdx];
+        nextEl.focus({ preventScroll: false });
+        nextEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        return;
+      }
+
+      // Enter selects an unfocused/unselected option first, or triggers the primary submit button
+      if (e.key === 'Enter' && !e.shiftKey) {
+        if (active?.tagName === 'TEXTAREA') return;
+
+        const submitBtn = root.querySelector<HTMLButtonElement>(
+          '[data-modal-submit="true"]:not([disabled])'
+        );
+
+        // If focus is on an explicit button inside the modal:
+        if (active && root.contains(active) && active.tagName === 'BUTTON') {
+          const isOption = active.getAttribute('data-kb-option') === 'true';
+          const isPressed = active.getAttribute('aria-pressed');
+
+          if (isOption) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (isPressed === 'false') {
+              // First Enter selects the highlighted option
+              active.click();
+            } else if (submitBtn) {
+              // Second Enter (or Enter on already-selected option) submits/continues
+              submitBtn.click();
+            } else {
+              active.click();
+            }
+            return;
+          }
+
+          // For Cancel, Close, Swap, + Wicket, bowler rows, or Submit itself -> click that button
+          return;
+        }
+
+        // If focus is on input, select, or modal container -> submit/continue via primary button
+        if (submitBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          submitBtn.click();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [hideClose]);
+
+  return (
     <div
-      className="w-full max-w-lg max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
-      onClick={(e) => e.stopPropagation()}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-[2px] p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      onClick={hideClose ? undefined : onClose}
     >
-      <div className="sm:hidden w-10 h-1.5 rounded-full bg-[var(--border-subtle)] mx-auto mt-2.5 shrink-0" />
-      <div className="flex items-start justify-between gap-3 px-5 pt-3.5 pb-3 border-b border-[var(--border-subtle)] shrink-0">
-        <div className="min-w-0">
-          <h3 className="text-lg font-bold text-[var(--ink)]">{title}</h3>
-          {subtitle && (
-            <p className="text-xs text-[var(--ink-muted)] mt-0.5">{subtitle}</p>
+      <div
+        className="w-full max-w-lg max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="sm:hidden w-10 h-1.5 rounded-full bg-[var(--border-subtle)] mx-auto mt-2.5 shrink-0" />
+        <div className="flex items-start justify-between gap-3 px-5 pt-3.5 pb-3 border-b border-[var(--border-subtle)] shrink-0">
+          <div className="min-w-0">
+            <h3 className="text-lg font-bold text-[var(--ink)]">{title}</h3>
+            {subtitle && (
+              <p className="text-xs text-[var(--ink-muted)] mt-0.5">{subtitle}</p>
+            )}
+          </div>
+          {!hideClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-w-[40px] min-h-[40px] -mt-1 -mr-1 flex items-center justify-center rounded-xl text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              aria-label="Close"
+            >
+              <X className="w-5 h-5" />
+            </button>
           )}
         </div>
-        {!hideClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-w-[40px] min-h-[40px] -mt-1 -mr-1 flex items-center justify-center rounded-xl text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]"
-            aria-label="Close"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        )}
+        <div
+          ref={bodyRef}
+          className="overflow-y-auto px-5 py-4 pb-safe [&_button:focus]:outline-none [&_button:focus]:ring-2 [&_button:focus]:ring-[var(--accent)] [&_button:focus]:ring-offset-1 [&_button:focus]:ring-offset-[var(--surface)] [&_select:focus]:outline-none [&_select:focus]:ring-2 [&_select:focus]:ring-[var(--accent)] [&_input:focus]:outline-none [&_input:focus]:ring-2 [&_input:focus]:ring-[var(--accent)]"
+        >
+          {children}
+        </div>
       </div>
-      <div className="overflow-y-auto px-5 py-4 pb-safe">{children}</div>
     </div>
-  </div>
-);
+  );
+};
 
 // 1. EXTRAS SHEET (Wide, No Ball, Bye, Leg Bye)
 interface ExtrasSheetProps {
@@ -186,6 +324,8 @@ export const ExtrasSheet: React.FC<ExtrasSheetProps> = ({
                 <button
                   key={opt.id}
                   type="button"
+                  data-kb-option="true"
+                  aria-pressed={noBallSubType === opt.id}
                   onClick={() => setNoBallSubType(opt.id)}
                   className={`min-h-[44px] px-2 rounded-xl border text-xs font-bold transition-colors ${
                     noBallSubType === opt.id
@@ -209,6 +349,8 @@ export const ExtrasSheet: React.FC<ExtrasSheetProps> = ({
               <button
                 key={r}
                 type="button"
+                data-kb-option="true"
+                aria-pressed={runs === r}
                 onClick={() => handleSelectRuns(r)}
                 className={`min-h-[52px] rounded-xl border font-mono text-lg font-extrabold tabular-nums transition-colors ${
                   runs === r
@@ -226,6 +368,8 @@ export const ExtrasSheet: React.FC<ExtrasSheetProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
+              data-kb-option="true"
+              aria-pressed={!isBoundary}
               onClick={() => setIsBoundary(false)}
               className={`min-h-[46px] rounded-xl border text-sm font-semibold transition-colors ${
                 !isBoundary
@@ -237,6 +381,8 @@ export const ExtrasSheet: React.FC<ExtrasSheetProps> = ({
             </button>
             <button
               type="button"
+              data-kb-option="true"
+              aria-pressed={isBoundary}
               onClick={() => setIsBoundary(true)}
               className={`min-h-[46px] rounded-xl border text-sm font-semibold transition-colors ${
                 isBoundary
@@ -267,6 +413,7 @@ export const ExtrasSheet: React.FC<ExtrasSheetProps> = ({
           </button>
           <button
             type="button"
+            data-modal-submit="true"
             disabled={!validRuns}
             onClick={() => onSubmit(buildPayload())}
             className="min-h-[50px] rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-sm font-bold disabled:opacity-40"
@@ -535,6 +682,8 @@ export const WicketSheet: React.FC<WicketSheetProps> = ({
                 <button
                   key={opt.id}
                   type="button"
+                  data-kb-option="true"
+                  aria-pressed={deliveryMode === opt.id}
                   onClick={() => setDeliveryMode(opt.id)}
                   className={`min-h-[42px] px-2 rounded-xl border text-xs font-bold transition-colors ${
                     deliveryMode === opt.id
@@ -561,6 +710,8 @@ export const WicketSheet: React.FC<WicketSheetProps> = ({
                   key={d}
                   type="button"
                   disabled={!allowed}
+                  data-kb-option="true"
+                  aria-pressed={active}
                   onClick={() => {
                     setKind(d);
                     setSwapOverride(false);
@@ -599,6 +750,8 @@ export const WicketSheet: React.FC<WicketSheetProps> = ({
                   <button
                     key={b.id}
                     type="button"
+                    data-kb-option="true"
+                    aria-pressed={outBatsmanId === b.id}
                     onClick={() => {
                       setOutBatsmanId(b.id);
                       setSwapOverride(false);
@@ -629,6 +782,8 @@ export const WicketSheet: React.FC<WicketSheetProps> = ({
                   <button
                     key={r}
                     type="button"
+                    data-kb-option="true"
+                    aria-pressed={completedRuns === r}
                     onClick={() => {
                       setCompletedRuns(r);
                       setSwapOverride(false);
@@ -655,6 +810,8 @@ export const WicketSheet: React.FC<WicketSheetProps> = ({
                     <button
                       key={String(val)}
                       type="button"
+                      data-kb-option="true"
+                      aria-pressed={batsmenCrossed === val}
                       onClick={() => {
                         setBatsmenCrossed(val);
                         setSwapOverride(false);
@@ -685,6 +842,8 @@ export const WicketSheet: React.FC<WicketSheetProps> = ({
                     <button
                       key={end.id}
                       type="button"
+                      data-kb-option="true"
+                      aria-pressed={brokenEnd === end.id}
                       onClick={() => {
                         setManualBrokenEnd(true);
                         setBrokenEnd(end.id);
@@ -801,6 +960,7 @@ export const WicketSheet: React.FC<WicketSheetProps> = ({
           </button>
           <button
             type="button"
+            data-modal-submit="true"
             disabled={!canConfirm}
             onClick={handleConfirm}
             className="min-h-[50px] rounded-xl bg-[var(--wicket)] text-white text-sm font-bold hover:opacity-90 disabled:opacity-40"
@@ -910,6 +1070,8 @@ export const PenaltySheet: React.FC<{
             <button
               key={r}
               type="button"
+              data-kb-option="true"
+              aria-pressed={runs === r}
               onClick={() => setRuns(r)}
               className={`min-h-[48px] rounded-xl border font-mono text-base font-extrabold tabular-nums ${
                 runs === r
@@ -935,6 +1097,7 @@ export const PenaltySheet: React.FC<{
         </div>
         <button
           type="button"
+          data-modal-submit="true"
           onClick={() => onConfirm(runs, note.trim())}
           className="w-full min-h-[50px] rounded-xl bg-[var(--accent)] text-white text-sm font-bold"
         >
@@ -974,6 +1137,8 @@ export const RetireSheet: React.FC<{
             <button
               key={b.id}
               type="button"
+              data-kb-option="true"
+              aria-pressed={selectedId === b.id}
               onClick={() => setSelectedId(b.id)}
               className={`min-h-[52px] px-3 rounded-xl border text-left ${
                 selectedId === b.id
@@ -990,6 +1155,8 @@ export const RetireSheet: React.FC<{
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
+            data-kb-option="true"
+            aria-pressed={retireType === 'hurt'}
             onClick={() => setRetireType('hurt')}
             className={`min-h-[46px] rounded-xl border text-sm font-bold ${
               retireType === 'hurt'
@@ -1001,6 +1168,8 @@ export const RetireSheet: React.FC<{
           </button>
           <button
             type="button"
+            data-kb-option="true"
+            aria-pressed={retireType === 'out'}
             onClick={() => setRetireType('out')}
             className={`min-h-[46px] rounded-xl border text-sm font-bold ${
               retireType === 'out'
@@ -1033,6 +1202,7 @@ export const RetireSheet: React.FC<{
 
         <button
           type="button"
+          data-modal-submit="true"
           onClick={() => onConfirm(selectedId, retireType, nextId || undefined)}
           className={`w-full min-h-[50px] rounded-xl text-white text-sm font-bold inline-flex items-center justify-center gap-2 ${
             retireType === 'out' ? 'bg-[var(--wicket)]' : 'bg-[var(--accent)]'
@@ -1114,6 +1284,7 @@ export const EditPlayersSheet: React.FC<{
 
         <button
           type="button"
+          data-modal-submit="true"
           onClick={() => {
             const cleaned: [Team, Team] = [
               {
