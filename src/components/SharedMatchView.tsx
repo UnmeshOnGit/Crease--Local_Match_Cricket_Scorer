@@ -14,6 +14,7 @@ import { OverBallDisplay } from '../engine/types';
 import { LoadedShare, subscribeToSharedMatch } from '../lib/firestoreSync';
 import { CricketBallIcon } from './BrandLogo';
 import { MatchCharts } from './MatchCharts';
+import { RunRateProjected } from './RunRateProjected';
 
 interface SharedMatchViewProps {
   shareId: string;
@@ -293,7 +294,14 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-3 text-xs font-mono font-bold tabular-nums text-[var(--ink-muted)]">
-                <span>CRR {formatRate(liveState.currentRunRate)}</span>
+                <RunRateProjected
+                  currentRunRate={liveState.currentRunRate}
+                  maxOvers={liveState.maxOvers || match.settings.overs}
+                  totalRuns={liveState.totalRuns}
+                  legalBalls={liveState.legalBalls}
+                  canProject={isMatchLive && !liveState.isEnded && liveState.target === null}
+                  rateLabel="CRR"
+                />
                 {liveState.target !== null && liveState.requiredRunRate !== null && !liveState.isEnded && (
                   <span className="text-[var(--accent)]">
                     RRR {formatRate(liveState.requiredRunRate)}
