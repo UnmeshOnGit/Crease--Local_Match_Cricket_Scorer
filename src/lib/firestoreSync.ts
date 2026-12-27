@@ -220,6 +220,21 @@ const pendingTournamentShareLatest = new Map<
   string,
   { userId: string; tournament: Tournament; matches: Match[] }
 >();
+const docWriteQueues = new Map<string, Promise<unknown>>();
+
+function enqueueDocWrite<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = docWriteQueues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  docWriteQueues.set(
+    key,
+    next.finally(() => {
+      if (docWriteQueues.get(key) === next) {
+        docWriteQueues.delete(key);
+      }
+    })
+  );
+  return next;
+}
 
 function cacheKey(userId: string, docId: string): string {
   return `${userId}::${docId}`;
@@ -247,6 +262,7 @@ export function clearSyncCaches(): void {
   knownCloudTournaments.clear();
   knownMatchShareIds.clear();
   knownTournamentShareIds.clear();
+  docWriteQueues.clear();
   pendingShareSyncTimers.forEach((timer) => clearTimeout(timer));
   pendingShareSyncTimers.clear();
   pendingShareSyncLatest.clear();
@@ -416,90 +432,125 @@ export async function saveMatchToCloud(
   const deviceId = getOrCreateDeviceId();
   const deviceLabel = getDeviceLabel();
 
-  await trackWrite(async () => {
-    try {
-      const matchRef = doc(db, 'users', userId, 'matches', matchDocId);
-      let exists = knownCloudMatches.has(cKey);
-      if (!exists) {
-        const snap = await getDoc(matchRef);
-        exists = snap.exists();
-        if (exists) knownCloudMatches.add(cKey);
-      }
-
-      const meta = buildMatchMeta(match);
-      const lockFields = options?.claimLock
-        ? {
-            scoringDeviceId: deviceId,
-            scoringDeviceLabel: deviceLabel,
-            scoringLockAtMs: Date.now(),
-          }
-        : {};
-
-      if (!exists) {
-        await setDoc(matchRef, {
-          ownerId: userId,
-          title: buildMatchTitle(match),
-          venue: (match.venue || '').slice(0, 120),
-          dateISO: (match.dateISO || '').slice(0, 20),
-          status: match.status,
-          activeInningsIndex: match.activeInningsIndex,
-          meta,
-          ...lockFields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        knownCloudMatches.add(cKey);
-      } else {
-        await updateDoc(matchRef, {
-          title: buildMatchTitle(match),
-          venue: (match.venue || '').slice(0, 120),
-          dateISO: (match.dateISO || '').slice(0, 20),
-          status: match.status,
-          activeInningsIndex: match.activeInningsIndex,
-          meta,
-          ...lockFields,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      if (options?.syncAllDeliveries) {
-        const deliveriesCol = collection(db, 'users', userId, 'matches', matchDocId, 'deliveries');
-        const ops: Array<{ id: string; data: Record<string, unknown> }> = [];
-        match.innings.forEach((inn, innIdx) => {
-          inn.events.forEach((ev, seq) => {
-            const delivId = safeDocId(`${innIdx}_${ev.id}`);
-            ops.push({
-              id: delivId,
-              data: {
-                ownerId: userId,
-                inningsIndex: innIdx,
-                sequence: seq,
-                eventId: ev.id.slice(0, 128),
-                kind: ev.kind.slice(0, 32),
-                event: stripUndefined(ev) as unknown as Record<string, unknown>,
-                createdAt: serverTimestamp(),
-              },
-            });
-          });
-        });
-
-        for (let i = 0; i < ops.length; i += 400) {
-          const chunk = ops.slice(i, i + 400);
-          const batch = writeBatch(db);
-          for (const op of chunk) {
-            batch.set(doc(deliveriesCol, op.id), op.data);
-          }
-          await batch.commit();
+  await trackWrite(() =>
+    enqueueDocWrite(`match::${cKey}`, async () => {
+      let currentPath = path;
+      try {
+        const matchRef = doc(db, 'users', userId, 'matches', matchDocId);
+        let exists = knownCloudMatches.has(cKey);
+        if (!exists) {
+          const snap = await getDoc(matchRef);
+          exists = snap.exists();
+          if (exists) knownCloudMatches.add(cKey);
         }
 
-        syncTeamsAndPlayers(userId, match).catch(() => {});
+        const meta = buildMatchMeta(match);
+        const lockFields = options?.claimLock
+          ? {
+              scoringDeviceId: deviceId,
+              scoringDeviceLabel: deviceLabel,
+              scoringLockAtMs: Date.now(),
+            }
+          : {};
+
+        const updatePayload = {
+          title: buildMatchTitle(match),
+          venue: (match.venue || '').slice(0, 120),
+          dateISO: (match.dateISO || '').slice(0, 20),
+          status: match.status,
+          activeInningsIndex: match.activeInningsIndex,
+          meta,
+          ...lockFields,
+          updatedAt: serverTimestamp(),
+        };
+
+        if (!exists) {
+          try {
+            await setDoc(matchRef, {
+              ownerId: userId,
+              ...updatePayload,
+              createdAt: serverTimestamp(),
+            });
+            knownCloudMatches.add(cKey);
+          } catch (createErr) {
+            // Another tab/device may have created this match concurrently; fall back to update
+            const retrySnap = await getDoc(matchRef).catch(() => null);
+            if (retrySnap?.exists()) {
+              knownCloudMatches.add(cKey);
+              await updateDoc(matchRef, updatePayload);
+            } else {
+              throw createErr;
+            }
+          }
+        } else {
+          await updateDoc(matchRef, updatePayload);
+        }
+
+        if (options?.syncAllDeliveries) {
+          const hasEvents = match.innings.some((inn) => inn.events.length > 0);
+          if (hasEvents) {
+            const deliveriesCol = collection(db, 'users', userId, 'matches', matchDocId, 'deliveries');
+            currentPath = `users/${userId}/matches/${matchDocId}/deliveries`;
+            const existingDelivSnap = await getDocs(deliveriesCol);
+            const existingDelivIds = new Set(existingDelivSnap.docs.map((d) => d.id));
+
+            const ops: Array<{
+              id: string;
+              isExisting: boolean;
+              data: Record<string, unknown>;
+            }> = [];
+            match.innings.forEach((inn, innIdx) => {
+              inn.events.forEach((ev, seq) => {
+                const delivId = safeDocId(`${innIdx}_${ev.id}`);
+                const cleanEvent = stripUndefined(ev) as unknown as Record<string, unknown>;
+                const isExisting = existingDelivIds.has(delivId);
+                ops.push({
+                  id: delivId,
+                  isExisting,
+                  data: isExisting
+                    ? {
+                        inningsIndex: innIdx,
+                        sequence: seq,
+                        kind: ev.kind.slice(0, 32),
+                        event: cleanEvent,
+                      }
+                    : {
+                        ownerId: userId,
+                        inningsIndex: innIdx,
+                        sequence: seq,
+                        eventId: ev.id.slice(0, 128),
+                        kind: ev.kind.slice(0, 32),
+                        event: cleanEvent,
+                        createdAt: serverTimestamp(),
+                      },
+                });
+              });
+            });
+
+            for (let i = 0; i < ops.length; i += 400) {
+              const chunk = ops.slice(i, i + 400);
+              const batch = writeBatch(db);
+              for (const op of chunk) {
+                const dRef = doc(deliveriesCol, op.id);
+                if (op.isExisting) {
+                  batch.update(dRef, op.data);
+                } else {
+                  batch.set(dRef, op.data);
+                }
+              }
+              await batch.commit();
+            }
+          }
+
+          syncTeamsAndPlayers(userId, match).catch(() => {});
+        }
+      } catch (error) {
+        if (!isNetworkOfflineError(error) && !isStaleSessionError(userId)) {
+          handleFirestoreError(error, OperationType.WRITE, currentPath);
+        }
       }
-    } catch (error) {
-      if (!isNetworkOfflineError(error)) {
-        handleFirestoreError(error, OperationType.WRITE, path);
-      }
-    }
-  });
+    })
+  );
 }
 
 export async function appendDeliveryToCloud(
@@ -515,31 +566,47 @@ export async function appendDeliveryToCloud(
   const delivId = safeDocId(`${inningsIndex}_${event.id}`);
   const path = `users/${userId}/matches/${matchDocId}/deliveries/${delivId}`;
 
-  await trackWrite(async () => {
-    try {
-      const matchRef = doc(db, 'users', userId, 'matches', matchDocId);
-      const delivRef = doc(db, 'users', userId, 'matches', matchDocId, 'deliveries', delivId);
-      const deviceId = getOrCreateDeviceId();
-      const deviceLabel = getDeviceLabel();
+  await trackWrite(() =>
+    enqueueDocWrite(`match::${cKey}`, async () => {
+      try {
+        const matchRef = doc(db, 'users', userId, 'matches', matchDocId);
+        const delivRef = doc(db, 'users', userId, 'matches', matchDocId, 'deliveries', delivId);
+        const deviceId = getOrCreateDeviceId();
+        const deviceLabel = getDeviceLabel();
 
-      const batch = writeBatch(db);
-      if (!knownCloudMatches.has(cKey)) {
-        const snap = await getDoc(matchRef);
-        if (!snap.exists()) {
-          batch.set(matchRef, {
-            ownerId: userId,
-            title: buildMatchTitle(match),
-            venue: (match.venue || '').slice(0, 120),
-            dateISO: (match.dateISO || '').slice(0, 20),
-            status: match.status,
-            activeInningsIndex: match.activeInningsIndex,
-            meta: buildMatchMeta(match),
-            scoringDeviceId: deviceId,
-            scoringDeviceLabel: deviceLabel,
-            scoringLockAtMs: Date.now(),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        const batch = writeBatch(db);
+        if (!knownCloudMatches.has(cKey)) {
+          const snap = await getDoc(matchRef);
+          if (!snap.exists()) {
+            batch.set(matchRef, {
+              ownerId: userId,
+              title: buildMatchTitle(match),
+              venue: (match.venue || '').slice(0, 120),
+              dateISO: (match.dateISO || '').slice(0, 20),
+              status: match.status,
+              activeInningsIndex: match.activeInningsIndex,
+              meta: buildMatchMeta(match),
+              scoringDeviceId: deviceId,
+              scoringDeviceLabel: deviceLabel,
+              scoringLockAtMs: Date.now(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.update(matchRef, {
+              title: buildMatchTitle(match),
+              venue: (match.venue || '').slice(0, 120),
+              dateISO: (match.dateISO || '').slice(0, 20),
+              status: match.status,
+              activeInningsIndex: match.activeInningsIndex,
+              meta: buildMatchMeta(match),
+              scoringDeviceId: deviceId,
+              scoringDeviceLabel: deviceLabel,
+              scoringLockAtMs: Date.now(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          knownCloudMatches.add(cKey);
         } else {
           batch.update(matchRef, {
             title: buildMatchTitle(match),
@@ -554,39 +621,36 @@ export async function appendDeliveryToCloud(
             updatedAt: serverTimestamp(),
           });
         }
-        knownCloudMatches.add(cKey);
-      } else {
-        batch.update(matchRef, {
-          title: buildMatchTitle(match),
-          venue: (match.venue || '').slice(0, 120),
-          dateISO: (match.dateISO || '').slice(0, 20),
-          status: match.status,
-          activeInningsIndex: match.activeInningsIndex,
-          meta: buildMatchMeta(match),
-          scoringDeviceId: deviceId,
-          scoringDeviceLabel: deviceLabel,
-          scoringLockAtMs: Date.now(),
-          updatedAt: serverTimestamp(),
-        });
-      }
 
-      batch.set(delivRef, {
-        ownerId: userId,
-        inningsIndex,
-        sequence,
-        eventId: event.id.slice(0, 128),
-        kind: event.kind.slice(0, 32),
-        event: stripUndefined(event) as unknown as Record<string, unknown>,
-        createdAt: serverTimestamp(),
-      });
+        const existingDeliv = await getDoc(delivRef).catch(() => null);
+        const cleanEvent = stripUndefined(event) as unknown as Record<string, unknown>;
+        if (existingDeliv?.exists()) {
+          batch.update(delivRef, {
+            inningsIndex,
+            sequence,
+            kind: event.kind.slice(0, 32),
+            event: cleanEvent,
+          });
+        } else {
+          batch.set(delivRef, {
+            ownerId: userId,
+            inningsIndex,
+            sequence,
+            eventId: event.id.slice(0, 128),
+            kind: event.kind.slice(0, 32),
+            event: cleanEvent,
+            createdAt: serverTimestamp(),
+          });
+        }
 
-      await batch.commit();
-    } catch (error) {
-      if (!isNetworkOfflineError(error)) {
-        handleFirestoreError(error, OperationType.CREATE, path);
+        await batch.commit();
+      } catch (error) {
+        if (!isNetworkOfflineError(error) && !isStaleSessionError(userId)) {
+          handleFirestoreError(error, OperationType.CREATE, path);
+        }
       }
-    }
-  });
+    })
+  );
 }
 
 export async function deleteDeliveryFromCloud(
@@ -793,40 +857,50 @@ export async function saveTournamentToCloud(
   const tDocId = safeDocId(tournament.id);
   const cKey = cacheKey(userId, tDocId);
   const path = `users/${userId}/tournaments/${tDocId}`;
-  await trackWrite(async () => {
-    try {
-      const ref = doc(db, 'users', userId, 'tournaments', tDocId);
-      let exists = knownCloudTournaments.has(cKey);
-      if (!exists) {
-        const snap = await getDoc(ref);
-        exists = snap.exists();
-        if (exists) knownCloudTournaments.add(cKey);
-      }
-      const data = stripUndefined(tournament) as unknown as Record<string, unknown>;
-      if (!exists) {
-        await setDoc(ref, {
-          ownerId: userId,
-          name: (tournament.name || 'Tournament').slice(0, 120),
-          venue: (tournament.venue || '').slice(0, 120),
-          data,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        knownCloudTournaments.add(cKey);
-      } else {
-        await updateDoc(ref, {
+  await trackWrite(() =>
+    enqueueDocWrite(`tour::${cKey}`, async () => {
+      try {
+        const ref = doc(db, 'users', userId, 'tournaments', tDocId);
+        let exists = knownCloudTournaments.has(cKey);
+        if (!exists) {
+          const snap = await getDoc(ref);
+          exists = snap.exists();
+          if (exists) knownCloudTournaments.add(cKey);
+        }
+        const data = stripUndefined(tournament) as unknown as Record<string, unknown>;
+        const updatePayload = {
           name: (tournament.name || 'Tournament').slice(0, 120),
           venue: (tournament.venue || '').slice(0, 120),
           data,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (!exists) {
+          try {
+            await setDoc(ref, {
+              ownerId: userId,
+              ...updatePayload,
+              createdAt: serverTimestamp(),
+            });
+            knownCloudTournaments.add(cKey);
+          } catch (createErr) {
+            const retrySnap = await getDoc(ref).catch(() => null);
+            if (retrySnap?.exists()) {
+              knownCloudTournaments.add(cKey);
+              await updateDoc(ref, updatePayload);
+            } else {
+              throw createErr;
+            }
+          }
+        } else {
+          await updateDoc(ref, updatePayload);
+        }
+      } catch (error) {
+        if (!isNetworkOfflineError(error) && !isStaleSessionError(userId)) {
+          handleFirestoreError(error, OperationType.WRITE, path);
+        }
       }
-    } catch (error) {
-      if (!isNetworkOfflineError(error)) {
-        handleFirestoreError(error, OperationType.WRITE, path);
-      }
-    }
-  });
+    })
+  );
 }
 
 export async function loadCloudTournaments(userId: string): Promise<Tournament[]> {
@@ -933,8 +1007,12 @@ export async function createOrUpdateShareLink(userId: string, match: Match): Pro
   try {
     const matchSnap = await getDoc(matchRef);
     if (matchSnap.exists()) {
+      knownCloudMatches.add(cKey);
       const existingShareId = (matchSnap.data() as { shareId?: string }).shareId;
-      if (existingShareId) shareId = existingShareId;
+      if (existingShareId) {
+        shareId = existingShareId;
+        knownMatchShareIds.set(cKey, existingShareId);
+      }
     }
   } catch (error) {
     if (!isNetworkOfflineError(error)) {
