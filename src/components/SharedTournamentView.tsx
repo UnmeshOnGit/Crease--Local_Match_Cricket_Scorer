@@ -19,6 +19,7 @@ import {
   subscribeToSharedTournament,
 } from '../lib/firestoreSync';
 import { CricketBallIcon } from './BrandLogo';
+import { RunRateProjected } from './RunRateProjected';
 import { SharedMatchView } from './SharedMatchView';
 
 interface SharedTournamentViewProps {
@@ -523,7 +524,12 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
                     <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-3 font-mono font-bold tabular-nums text-[var(--ink-muted)]">
                         {summary.currentRunRate !== null && (
-                          <span>CRR {formatRate(summary.currentRunRate)}</span>
+                          <RunRateProjected
+                            currentRunRate={summary.currentRunRate}
+                            maxOvers={tournament.settings.overs}
+                            canProject={summary.status === 'live' && summary.target === null}
+                            rateLabel="CRR"
+                          />
                         )}
                         {summary.requiredRunRate !== null && summary.target !== null && (
                           <span className="text-[var(--accent)]">
