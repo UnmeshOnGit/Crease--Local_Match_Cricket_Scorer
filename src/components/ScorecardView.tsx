@@ -9,6 +9,7 @@ import {
 import { Match, Team } from '../engine/types';
 import { buildMatchTextSummary, exportMatchPDF } from '../lib/export';
 import { MatchCharts } from './MatchCharts';
+import { RunRateProjected } from './RunRateProjected';
 import { EditPlayersSheet } from './ScoringSheets';
 
 interface ScorecardViewProps {
@@ -270,7 +271,20 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
                     <td className="py-3 px-4 font-extrabold text-[var(--ink)]" colSpan={2}>
                       Total{' '}
                       <span className="text-xs font-normal text-[var(--ink-muted)] font-mono tabular-nums">
-                        ({activeState.wickets} wkts, {activeState.oversText} ov, RR {formatRate(activeState.currentRunRate)})
+                        ({activeState.wickets} wkts, {activeState.oversText} ov,{' '}
+                        <RunRateProjected
+                          currentRunRate={activeState.currentRunRate}
+                          maxOvers={activeState.maxOvers || match.settings.overs}
+                          totalRuns={activeState.totalRuns}
+                          legalBalls={activeState.legalBalls}
+                          canProject={
+                            match.status === 'live' &&
+                            !activeState.isEnded &&
+                            activeState.target === null
+                          }
+                          rateLabel="RR"
+                        />
+                        )
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right font-mono font-extrabold text-[var(--ink)] tabular-nums" colSpan={4}>
