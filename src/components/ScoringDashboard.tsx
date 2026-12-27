@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Calendar,
   ClipboardList,
   Coins,
   Flag,
+  Keyboard,
   MapPin,
   Pencil,
   RotateCcw,
@@ -29,8 +30,21 @@ import {
   OverBallDisplay,
   Team,
 } from '../engine/types';
+import {
+  formatKeyBadge,
+  isEditableEventTarget,
+  loadKeybindings,
+  loadKeybindingsEnabled,
+  normalizeKeyboardKey,
+  saveKeybindings,
+  saveKeybindingsEnabled,
+  ScoringActionId,
+  ScoringKeybindings,
+} from '../lib/keybindings';
 import { uid } from '../lib/storage';
 import { ConfirmModal } from './ConfirmModal';
+import { KeybindingsModal } from './KeybindingsModal';
+import { RunRateProjected } from './RunRateProjected';
 import {
   EditPlayersSheet,
   ExtrasSheet,
@@ -97,6 +111,63 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
   const [endInningsConfirmOpen, setEndInningsConfirmOpen] = useState(false);
   const [editNamesOpen, setEditNamesOpen] = useState(false);
   const [runFourNotBoundaryMode, setRunFourNotBoundaryMode] = useState(false);
+
+  // Customizable keyboard controls (device-local preferences)
+  const [keybindings, setKeybindings] = useState<ScoringKeybindings>(() => loadKeybindings());
+  const [kbEnabled, setKbEnabled] = useState<boolean>(() => loadKeybindingsEnabled());
+  const [keybindingsOpen, setKeybindingsOpen] = useState(false);
+  const [flashAction, setFlashAction] = useState<ScoringActionId | null>(null);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const actionHandlerRef = useRef<((actionId: ScoringActionId) => void) | null>(null);
+  const keybindingsRef = useRef(keybindings);
+  keybindingsRef.current = keybindings;
+
+  const anyModalOpen = Boolean(
+    keybindingsOpen ||
+      extrasSheetType ||
+      wicketOpen ||
+      injuryBowlerOpen ||
+      penaltyOpen ||
+      retireOpen ||
+      endInningsConfirmOpen ||
+      editNamesOpen ||
+      (activeState && activeState.needsNextBowler && !activeState.isEnded)
+  );
+  const anyModalOpenRef = useRef(anyModalOpen);
+  anyModalOpenRef.current = anyModalOpen;
+
+  useEffect(() => {
+    if (!kbEnabled) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (anyModalOpenRef.current) return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableEventTarget(e.target)) return;
+
+      const pressed = normalizeKeyboardKey(e.key);
+      if (!pressed) return;
+
+      const bindings = keybindingsRef.current;
+      const matchedEntry = (Object.entries(bindings) as Array<[ScoringActionId, string]>).find(
+        ([, assigned]) => assigned && assigned === pressed
+      );
+      if (!matchedEntry) return;
+
+      const [actionId] = matchedEntry;
+      e.preventDefault();
+      actionHandlerRef.current?.(actionId);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [kbEnabled]);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    };
+  }, []);
 
   if (!activeState || !inningsRecord) return null;
 
@@ -203,6 +274,110 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
     setWicketOpen(false);
     setWicketPreset(undefined);
   };
+
+  const triggerKeyFlash = (actionId: ScoringActionId) => {
+    setFlashAction(actionId);
+    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setFlashAction(null), 170);
+  };
+
+  actionHandlerRef.current = (actionId: ScoringActionId) => {
+    switch (actionId) {
+      case 'run_0':
+      case 'run_1':
+      case 'run_2':
+      case 'run_3':
+      case 'run_4':
+      case 'run_5':
+      case 'run_6': {
+        if (inputsDisabled) return;
+        const runs = Number(actionId.slice(-1));
+        handleRunTap(runs);
+        triggerKeyFlash(actionId);
+        return;
+      }
+      case 'wicket':
+        if (inputsDisabled) return;
+        setWicketPreset(undefined);
+        setWicketOpen(true);
+        triggerKeyFlash(actionId);
+        return;
+      case 'wide':
+      case 'no_ball':
+      case 'bye':
+      case 'leg_bye':
+        if (inputsDisabled) return;
+        setExtrasSheetType(actionId);
+        triggerKeyFlash(actionId);
+        return;
+      case 'undo':
+        if (inningsRecord.events.length === 0) return;
+        onUndo();
+        triggerKeyFlash(actionId);
+        return;
+      case 'swap_strike':
+        if (inputsDisabled) return;
+        onAppendEvent({ kind: 'swap_strike', id: uid('ev'), timestamp: Date.now() });
+        triggerKeyFlash(actionId);
+        return;
+      case 'no_boundary_mode':
+        if (inputsDisabled) return;
+        setRunFourNotBoundaryMode((v) => !v);
+        triggerKeyFlash(actionId);
+        return;
+      case 'penalty':
+        if (activeState.isEnded) return;
+        setPenaltyOpen(true);
+        triggerKeyFlash(actionId);
+        return;
+      case 'retire':
+        if (inputsDisabled) return;
+        setRetireOpen(true);
+        triggerKeyFlash(actionId);
+        return;
+      case 'change_bowler':
+        if (inputsDisabled) return;
+        setInjuryBowlerOpen(true);
+        triggerKeyFlash(actionId);
+        return;
+      case 'edit_names':
+        setEditNamesOpen(true);
+        triggerKeyFlash(actionId);
+        return;
+      case 'end_innings':
+        if (activeState.isEnded) return;
+        setEndInningsConfirmOpen(true);
+        triggerKeyFlash(actionId);
+        return;
+      case 'open_scorecard':
+        onOpenScorecard();
+        triggerKeyFlash(actionId);
+        return;
+    }
+  };
+
+  const renderKeyCap = (actionId: ScoringActionId, tone: 'default' | 'accent' | 'inverted' = 'default') => {
+    if (!kbEnabled) return null;
+    const label = formatKeyBadge(keybindings[actionId]);
+    if (!label) return null;
+    const toneClass =
+      tone === 'inverted'
+        ? 'bg-white/20 text-white border-white/25'
+        : tone === 'accent'
+        ? 'bg-[var(--surface)]/80 text-[var(--accent)] border-[var(--accent)]/35'
+        : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border-subtle)]';
+    return (
+      <span
+        aria-hidden="true"
+        className={`hidden sm:inline-flex items-center justify-center absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded text-[9px] font-mono font-bold leading-none border ${toneClass}`}
+      >
+        {label}
+      </span>
+    );
+  };
+
+  const flashClass = (actionId: ScoringActionId) =>
+    flashAction === actionId ? 'ring-2 ring-[var(--accent)] scale-[0.96]' : '';
 
   const lastEvent = inningsRecord.events[inningsRecord.events.length - 1];
   const undoLabel = describeEventForUndo(lastEvent, match.settings);
@@ -333,11 +508,20 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               </div>
             </div>
 
-            <div className="text-right shrink-0">
-              <p className="text-[11px] font-semibold text-[var(--ink-muted)]">CRR</p>
-              <p className="font-mono text-base sm:text-xl font-bold text-[var(--ink)] tabular-nums leading-tight">
-                {formatRate(activeState.currentRunRate)}
-              </p>
+            <div className="text-right shrink-0 min-w-[54px]">
+              <RunRateProjected
+                currentRunRate={activeState.currentRunRate}
+                maxOvers={activeState.maxOvers || match.settings.overs}
+                totalRuns={activeState.totalRuns}
+                legalBalls={activeState.legalBalls}
+                canProject={
+                  match.status === 'live' &&
+                  !activeState.isEnded &&
+                  activeState.target === null
+                }
+                variant="stacked"
+                rateLabel="CRR"
+              />
               <p className="text-[10px] sm:text-xs font-mono text-[var(--ink-muted)] tabular-nums">
                 Ext {activeState.extras.total}
               </p>
@@ -537,30 +721,55 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
       {/* RIGHT / BOTTOM: Thumb-Zone Scoring Keypad (Always reachable without scrolling on mobile) */}
       <div className="lg:col-span-5 mt-auto lg:mt-0 pt-2 lg:pt-0 flex flex-col gap-2 sm:gap-2.5">
         <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-2.5 sm:p-4 space-y-2 sm:space-y-2.5">
+          {/* Keypad Header with Keyboard Controls trigger */}
+          <div className="flex items-center justify-between gap-2 pb-0.5">
+            <span className="text-[11px] font-bold text-[var(--ink-muted)]">
+              {kbEnabled ? 'Tap or press assigned key' : 'Scoring keypad'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setKeybindingsOpen(true)}
+              className={`inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-bold transition-colors ${
+                kbEnabled
+                  ? 'border-[var(--border-subtle)] bg-[var(--surface-muted)] text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+                  : 'border-[var(--border-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+              title="Customize keyboard controls"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+              <span>Keys</span>
+            </button>
+          </div>
+
           {/* Primary Runs Grid */}
           <div className="grid grid-cols-4 gap-2">
-            {[0, 1, 2, 3].map((r) => (
-              <button
-                key={r}
-                type="button"
-                disabled={inputsDisabled}
-                onClick={() => handleRunTap(r)}
-                className="min-h-[50px] sm:min-h-[62px] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] hover:border-[var(--accent)] active:scale-[0.97] text-xl sm:text-2xl font-mono font-extrabold text-[var(--ink)] tabular-nums transition-transform disabled:opacity-40"
-              >
-                {r}
-              </button>
-            ))}
+            {[0, 1, 2, 3].map((r) => {
+              const actionId = `run_${r}` as ScoringActionId;
+              return (
+                <button
+                  key={r}
+                  type="button"
+                  disabled={inputsDisabled}
+                  onClick={() => handleRunTap(r)}
+                  className={`relative min-h-[50px] sm:min-h-[62px] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] hover:border-[var(--accent)] active:scale-[0.97] text-xl sm:text-2xl font-mono font-extrabold text-[var(--ink)] tabular-nums transition-all disabled:opacity-40 ${flashClass(actionId)}`}
+                >
+                  {renderKeyCap(actionId)}
+                  {r}
+                </button>
+              );
+            })}
 
             <button
               type="button"
               disabled={inputsDisabled}
               onClick={() => handleRunTap(4)}
-              className={`min-h-[50px] sm:min-h-[62px] rounded-xl border active:scale-[0.97] flex flex-col items-center justify-center transition-transform disabled:opacity-40 ${
+              className={`relative min-h-[50px] sm:min-h-[62px] rounded-xl border active:scale-[0.97] flex flex-col items-center justify-center transition-all disabled:opacity-40 ${
                 runFourNotBoundaryMode
                   ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--canvas)]'
                   : 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-              }`}
+              } ${flashClass('run_4')}`}
             >
+              {renderKeyCap('run_4', runFourNotBoundaryMode ? 'inverted' : 'accent')}
               <span className="text-xl sm:text-2xl font-mono font-extrabold leading-none tabular-nums">
                 4
               </span>
@@ -573,8 +782,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               type="button"
               disabled={inputsDisabled}
               onClick={() => handleRunTap(5)}
-              className="min-h-[50px] sm:min-h-[62px] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] hover:border-[var(--accent)] active:scale-[0.97] text-xl sm:text-2xl font-mono font-extrabold text-[var(--ink)] tabular-nums transition-transform disabled:opacity-40"
+              className={`relative min-h-[50px] sm:min-h-[62px] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] hover:border-[var(--accent)] active:scale-[0.97] text-xl sm:text-2xl font-mono font-extrabold text-[var(--ink)] tabular-nums transition-all disabled:opacity-40 ${flashClass('run_5')}`}
             >
+              {renderKeyCap('run_5')}
               5
             </button>
 
@@ -582,12 +792,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               type="button"
               disabled={inputsDisabled}
               onClick={() => handleRunTap(6)}
-              className={`min-h-[50px] sm:min-h-[62px] rounded-xl border active:scale-[0.97] flex flex-col items-center justify-center transition-transform disabled:opacity-40 ${
-                runFourNotBoundaryMode
-                  ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--canvas)]'
-                  : 'border-[var(--ink)] bg-[var(--ink)] text-[var(--canvas)]'
-              }`}
+              className={`relative min-h-[50px] sm:min-h-[62px] rounded-xl border active:scale-[0.97] flex flex-col items-center justify-center transition-all disabled:opacity-40 border-[var(--ink)] bg-[var(--ink)] text-[var(--canvas)] ${flashClass('run_6')}`}
             >
+              {renderKeyCap('run_6', 'inverted')}
               <span className="text-xl sm:text-2xl font-mono font-extrabold leading-none tabular-nums">
                 6
               </span>
@@ -603,8 +810,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 setWicketPreset(undefined);
                 setWicketOpen(true);
               }}
-              className="min-h-[50px] sm:min-h-[62px] rounded-xl bg-[var(--wicket)] hover:opacity-90 active:scale-[0.97] text-white text-sm sm:text-base font-extrabold transition-transform disabled:opacity-40"
+              className={`relative min-h-[50px] sm:min-h-[62px] rounded-xl bg-[var(--wicket)] hover:opacity-90 active:scale-[0.97] text-white text-sm sm:text-base font-extrabold transition-all disabled:opacity-40 ${flashClass('wicket')}`}
             >
+              {renderKeyCap('wicket', 'inverted')}
               Wicket
             </button>
           </div>
@@ -624,12 +832,13 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 type="button"
                 disabled={inputsDisabled}
                 onClick={() => setExtrasSheetType(ex.id)}
-                className={`min-h-[46px] sm:min-h-[52px] rounded-xl border text-xs sm:text-sm font-bold active:scale-[0.97] transition-transform disabled:opacity-40 whitespace-nowrap ${
+                className={`relative min-h-[46px] sm:min-h-[52px] rounded-xl border text-xs sm:text-sm font-bold active:scale-[0.97] transition-all disabled:opacity-40 whitespace-nowrap ${
                   ex.id === 'wide' || ex.id === 'no_ball'
                     ? 'border-[var(--amber)] bg-[var(--amber-soft)] text-[var(--amber)]'
                     : 'border-[var(--border-subtle)] bg-[var(--surface-muted)] text-[var(--ink)]'
-                }`}
+                } ${flashClass(ex.id)}`}
               >
+                {renderKeyCap(ex.id)}
                 {ex.label}
               </button>
             ))}
@@ -642,8 +851,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               disabled={inningsRecord.events.length === 0}
               onClick={onUndo}
               title={`Undo ${undoLabel}`}
-              className="min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5"
+              className={`relative min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 transition-all ${flashClass('undo')}`}
             >
+              {renderKeyCap('undo')}
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Undo</span>
             </button>
@@ -654,8 +864,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               onClick={() =>
                 onAppendEvent({ kind: 'swap_strike', id: uid('ev'), timestamp: Date.now() })
               }
-              className="min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5"
+              className={`relative min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 transition-all ${flashClass('swap_strike')}`}
             >
+              {renderKeyCap('swap_strike')}
               <ArrowLeftRight className="w-3.5 h-3.5" />
               <span>Swap</span>
             </button>
@@ -664,12 +875,13 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               type="button"
               disabled={inputsDisabled}
               onClick={() => setRunFourNotBoundaryMode((v) => !v)}
-              className={`min-h-[42px] px-1 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 transition-colors disabled:opacity-35 ${
+              className={`relative min-h-[42px] px-1 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 transition-all disabled:opacity-35 ${
                 runFourNotBoundaryMode
                   ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--canvas)]'
                   : 'border-[var(--border-subtle)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
-              }`}
+              } ${flashClass('no_boundary_mode')}`}
             >
+              {renderKeyCap('no_boundary_mode', runFourNotBoundaryMode ? 'inverted' : 'default')}
               <span className="font-mono text-xs leading-none">4r</span>
               <span className="leading-none">No Bnd</span>
             </button>
@@ -678,8 +890,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               type="button"
               disabled={activeState.isEnded}
               onClick={() => setPenaltyOpen(true)}
-              className="min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5"
+              className={`relative min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 transition-all ${flashClass('penalty')}`}
             >
+              {renderKeyCap('penalty')}
               <ShieldAlert className="w-3.5 h-3.5" />
               <span>Penalty</span>
             </button>
@@ -688,8 +901,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               type="button"
               disabled={inputsDisabled}
               onClick={() => setRetireOpen(true)}
-              className="min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5"
+              className={`relative min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 transition-all ${flashClass('retire')}`}
             >
+              {renderKeyCap('retire')}
               <UserMinus className="w-3.5 h-3.5" />
               <span>Retire</span>
             </button>
@@ -698,8 +912,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               type="button"
               disabled={inputsDisabled}
               onClick={() => setInjuryBowlerOpen(true)}
-              className="min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5"
+              className={`relative min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 transition-all ${flashClass('change_bowler')}`}
             >
+              {renderKeyCap('change_bowler')}
               <Users className="w-3.5 h-3.5" />
               <span>Bowler</span>
             </button>
@@ -707,8 +922,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
             <button
               type="button"
               onClick={() => setEditNamesOpen(true)}
-              className="min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] flex flex-col items-center justify-center gap-0.5"
+              className={`relative min-h-[42px] px-1 rounded-xl border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--surface-muted)] flex flex-col items-center justify-center gap-0.5 transition-all ${flashClass('edit_names')}`}
             >
+              {renderKeyCap('edit_names')}
               <Pencil className="w-3.5 h-3.5" />
               <span>Names</span>
             </button>
@@ -717,8 +933,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               type="button"
               disabled={activeState.isEnded}
               onClick={() => setEndInningsConfirmOpen(true)}
-              className="min-h-[42px] px-1 rounded-xl border border-[var(--wicket)]/40 text-[11px] font-bold text-[var(--wicket)] hover:bg-[var(--wicket-soft)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5"
+              className={`relative min-h-[42px] px-1 rounded-xl border border-[var(--wicket)]/40 text-[11px] font-bold text-[var(--wicket)] hover:bg-[var(--wicket-soft)] disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 transition-all ${flashClass('end_innings')}`}
             >
+              {renderKeyCap('end_innings')}
               <Flag className="w-3.5 h-3.5" />
               <span>End Inn.</span>
             </button>
@@ -727,6 +944,21 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
       </div>
 
       {/* Bottom Sheets & Modals */}
+      <KeybindingsModal
+        open={keybindingsOpen}
+        enabled={kbEnabled}
+        bindings={keybindings}
+        onToggleEnabled={(nextEnabled) => {
+          setKbEnabled(nextEnabled);
+          saveKeybindingsEnabled(nextEnabled);
+        }}
+        onChangeBindings={(nextBindings) => {
+          setKeybindings(nextBindings);
+          saveKeybindings(nextBindings);
+        }}
+        onClose={() => setKeybindingsOpen(false)}
+      />
+
       {extrasSheetType && (
         <ExtrasSheet
           extraType={extrasSheetType}
