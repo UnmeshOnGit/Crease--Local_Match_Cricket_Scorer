@@ -15,6 +15,7 @@ import {
 import { deriveMatchResult, deriveMatchState, getTeamById } from '../engine/rules';
 import {
   calculatePointsTable,
+  calculateTournamentBoundaryTotals,
   calculateTournamentLeaderboards,
   syncTournamentBracket,
 } from '../engine/tournament';
@@ -214,7 +215,17 @@ const knownCloudTournaments = new Set<string>();
 const knownMatchShareIds = new Map<string, string>();
 const knownTournamentShareIds = new Map<string, string>();
 const pendingShareSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const pendingShareSyncLatest = new Map<string, { userId: string; match: Match }>();
+export interface SharedTournamentBoundaryStats {
+  tournamentId: string;
+  tournamentName: string;
+  fours: number;
+  sixes: number;
+}
+
+const pendingShareSyncLatest = new Map<
+  string,
+  { userId: string; match: Match; tournamentStats?: SharedTournamentBoundaryStats }
+>();
 const pendingTournamentShareTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingTournamentShareLatest = new Map<
   string,
@@ -997,7 +1008,11 @@ export async function importUnclaimedDataToCloud(
 }
 
 // Public read-only share snapshots (NO email addresses, passwords, or private account data)
-export async function createOrUpdateShareLink(userId: string, match: Match): Promise<string> {
+export async function createOrUpdateShareLink(
+  userId: string,
+  match: Match,
+  tournamentStats?: SharedTournamentBoundaryStats
+): Promise<string> {
   assertCurrentUserUid(userId);
   const matchDocId = safeDocId(match.id);
   const cKey = cacheKey(userId, matchDocId);
@@ -1025,7 +1040,9 @@ export async function createOrUpdateShareLink(userId: string, match: Match): Pro
   }
 
   const res = deriveMatchResult(match);
-  const cleanSnapshot = stripUndefined(match) as unknown as Record<string, unknown>;
+  const cleanSnapshot = stripUndefined(
+    tournamentStats ? { ...match, tournamentStats } : match
+  ) as unknown as Record<string, unknown>;
   const sharePath = `shares/${shareId}`;
 
   await trackWrite(async () => {
@@ -1080,13 +1097,15 @@ async function flushSharedSnapshot(cKey: string): Promise<void> {
   pendingShareSyncTimers.delete(cKey);
   if (!entry) return;
 
-  const { userId, match } = entry;
+  const { userId, match, tournamentStats } = entry;
   if (auth.currentUser?.uid !== userId) return;
   const shareId = knownMatchShareIds.get(cKey);
   if (!shareId) return;
 
   const res = deriveMatchResult(match);
-  const cleanSnapshot = stripUndefined(match) as unknown as Record<string, unknown>;
+  const cleanSnapshot = stripUndefined(
+    tournamentStats ? { ...match, tournamentStats } : match
+  ) as unknown as Record<string, unknown>;
   const shareRef = doc(db, 'shares', safeDocId(shareId));
 
   try {
@@ -1118,14 +1137,18 @@ async function flushSharedSnapshot(cKey: string): Promise<void> {
 export function syncSharedSnapshotIfLinked(
   userId: string,
   match: Match,
-  options?: { immediate?: boolean }
+  options?: { immediate?: boolean; tournamentStats?: SharedTournamentBoundaryStats }
 ): void {
   if (!userId || auth.currentUser?.uid !== userId) return;
   const matchDocId = safeDocId(match.id);
   const cKey = cacheKey(userId, matchDocId);
   if (!knownMatchShareIds.has(cKey)) return;
 
-  pendingShareSyncLatest.set(cKey, { userId, match });
+  pendingShareSyncLatest.set(cKey, {
+    userId,
+    match,
+    tournamentStats: options?.tournamentStats,
+  });
 
   const existingTimer = pendingShareSyncTimers.get(cKey);
   if (existingTimer) {
@@ -1151,6 +1174,7 @@ export interface LoadedShare {
   dateISO: string;
   resultSummary: string;
   match: Match;
+  tournamentStats?: SharedTournamentBoundaryStats;
   updatedAtMs: number | null;
   fromCache?: boolean;
 }
@@ -1160,25 +1184,49 @@ function parseLoadedShare(
   data: Record<string, unknown>,
   fromCache?: boolean
 ): LoadedShare | null {
-  const snapshot = data.snapshot as Match | undefined;
-  if (!snapshot || !Array.isArray(snapshot.innings) || !Array.isArray(snapshot.teams)) {
+  const rawSnapshot = data.snapshot as (Match & { tournamentStats?: unknown }) | undefined;
+  if (!rawSnapshot || !Array.isArray(rawSnapshot.innings) || !Array.isArray(rawSnapshot.teams)) {
     return null;
   }
+
+  let tournamentStats: SharedTournamentBoundaryStats | undefined;
+  const rawTs = rawSnapshot.tournamentStats;
+  if (rawTs && typeof rawTs === 'object') {
+    const obj = rawTs as Record<string, unknown>;
+    if (
+      typeof obj.tournamentId === 'string' &&
+      typeof obj.tournamentName === 'string' &&
+      typeof obj.fours === 'number' &&
+      typeof obj.sixes === 'number'
+    ) {
+      tournamentStats = {
+        tournamentId: obj.tournamentId,
+        tournamentName: obj.tournamentName,
+        fours: obj.fours,
+        sixes: obj.sixes,
+      };
+    }
+  }
+
+  const { tournamentStats: _ignored, ...cleanMatch } = rawSnapshot;
+  void _ignored;
+
   const ts = data.updatedAt as { toMillis?: () => number } | undefined;
   const updatedAtMs =
     typeof ts?.toMillis === 'function'
       ? ts.toMillis()
-      : typeof snapshot.updatedAt === 'number'
-      ? snapshot.updatedAt
+      : typeof cleanMatch.updatedAt === 'number'
+      ? cleanMatch.updatedAt
       : null;
 
   return {
     shareId: cleanId,
-    title: typeof data.title === 'string' ? data.title : buildMatchTitle(snapshot),
-    venue: typeof data.venue === 'string' ? data.venue : snapshot.venue || '',
-    dateISO: typeof data.dateISO === 'string' ? data.dateISO : snapshot.dateISO || '',
+    title: typeof data.title === 'string' ? data.title : buildMatchTitle(cleanMatch),
+    venue: typeof data.venue === 'string' ? data.venue : cleanMatch.venue || '',
+    dateISO: typeof data.dateISO === 'string' ? data.dateISO : cleanMatch.dateISO || '',
     resultSummary: typeof data.resultSummary === 'string' ? data.resultSummary : '',
-    match: snapshot,
+    match: cleanMatch,
+    tournamentStats,
     updatedAtMs,
     fromCache,
   };
@@ -1276,6 +1324,10 @@ export interface LoadedTournamentShare {
     batters: LeaderboardBatter[];
     bowlers: LeaderboardBowler[];
   };
+  boundaryTotals: {
+    fours: number;
+    sixes: number;
+  };
   hasLiveMatch: boolean;
   updatedAtMs: number | null;
   fromCache?: boolean;
@@ -1365,9 +1417,11 @@ function buildTournamentShareData(
         ];
 
   const lb = calculateTournamentLeaderboards(synced, allMatches);
+  const boundaryTotals = calculateTournamentBoundaryTotals(synced.id, allMatches);
   const leaderboards = {
     batters: lb.batters.slice(0, 15),
     bowlers: lb.bowlers.slice(0, 15),
+    boundaryTotals,
   };
 
   return {
@@ -1430,10 +1484,17 @@ export async function createOrUpdateTournamentShareLink(
           m.tournamentId === tournament.id ||
           tournament.fixtures.some((f) => f.matchId === m.id)
       );
+      const initialTotals = calculateTournamentBoundaryTotals(tournament.id, allMatches);
+      const tournamentBoundaryStats: SharedTournamentBoundaryStats = {
+        tournamentId: tournament.id,
+        tournamentName: tournament.name,
+        fours: initialTotals.fours,
+        sixes: initialTotals.sixes,
+      };
       const matchShares: Record<string, string> = {};
       for (const m of relatedMatches) {
         if (auth.currentUser?.uid !== userId) return;
-        const mShareId = await createOrUpdateShareLink(userId, m);
+        const mShareId = await createOrUpdateShareLink(userId, m, tournamentBoundaryStats);
         matchShares[m.id] = mShareId;
       }
 
@@ -1503,6 +1564,13 @@ async function flushTournamentShare(cKey: string): Promise<void> {
         m.tournamentId === tournament.id ||
         tournament.fixtures.some((f) => f.matchId === m.id)
     );
+    const flushTotals = calculateTournamentBoundaryTotals(tournament.id, matches);
+    const flushBoundaryStats: SharedTournamentBoundaryStats = {
+      tournamentId: tournament.id,
+      tournamentName: tournament.name,
+      fours: flushTotals.fours,
+      sixes: flushTotals.sixes,
+    };
     const matchShares: Record<string, string> = {};
     for (const m of relatedMatches) {
       if (auth.currentUser?.uid !== userId) return;
@@ -1511,7 +1579,7 @@ async function flushTournamentShare(cKey: string): Promise<void> {
         matchShares[m.id] = existingMatchShareId;
       } else {
         // Brand-new match started in a shared tournament -> auto-publish its read-only share link!
-        const created = await createOrUpdateShareLink(userId, m);
+        const created = await createOrUpdateShareLink(userId, m, flushBoundaryStats);
         matchShares[m.id] = created;
       }
     }
@@ -1586,6 +1654,36 @@ function parseLoadedTournamentShare(
   const ts = data.updatedAt as { toMillis?: () => number } | undefined;
   const updatedAtMs = typeof ts?.toMillis === 'function' ? ts.toMillis() : null;
 
+  const parsedBatters =
+    data.leaderboards &&
+    typeof data.leaderboards === 'object' &&
+    Array.isArray((data.leaderboards as { batters?: unknown }).batters)
+      ? (data.leaderboards as { batters: LeaderboardBatter[] }).batters
+      : [];
+  const parsedBowlers =
+    data.leaderboards &&
+    typeof data.leaderboards === 'object' &&
+    Array.isArray((data.leaderboards as { bowlers?: unknown }).bowlers)
+      ? (data.leaderboards as { bowlers: LeaderboardBowler[] }).bowlers
+      : [];
+  const rawBoundaries =
+    data.leaderboards && typeof data.leaderboards === 'object'
+      ? (data.leaderboards as { boundaryTotals?: unknown }).boundaryTotals
+      : undefined;
+  const boundaryTotals =
+    rawBoundaries &&
+    typeof rawBoundaries === 'object' &&
+    typeof (rawBoundaries as { fours?: unknown }).fours === 'number' &&
+    typeof (rawBoundaries as { sixes?: unknown }).sixes === 'number'
+      ? {
+          fours: (rawBoundaries as { fours: number }).fours,
+          sixes: (rawBoundaries as { sixes: number }).sixes,
+        }
+      : {
+          fours: parsedBatters.reduce((sum, b) => sum + (b.fours || 0), 0),
+          sixes: parsedBatters.reduce((sum, b) => sum + (b.sixes || 0), 0),
+        };
+
   return {
     shareId: cleanId,
     tournamentId: typeof data.tournamentId === 'string' ? data.tournamentId : tournament.id,
@@ -1601,17 +1699,11 @@ function parseLoadedTournamentShare(
         ? (data.matchSummaries as Record<string, SharedMatchSummary>)
         : {},
     groupTables: Array.isArray(data.groupTables) ? (data.groupTables as SharedGroupTable[]) : [],
-    leaderboards:
-      data.leaderboards && typeof data.leaderboards === 'object'
-        ? {
-            batters: Array.isArray((data.leaderboards as { batters?: unknown }).batters)
-              ? ((data.leaderboards as { batters: LeaderboardBatter[] }).batters)
-              : [],
-            bowlers: Array.isArray((data.leaderboards as { bowlers?: unknown }).bowlers)
-              ? ((data.leaderboards as { bowlers: LeaderboardBowler[] }).bowlers)
-              : [],
-          }
-        : { batters: [], bowlers: [] },
+    leaderboards: {
+      batters: parsedBatters,
+      bowlers: parsedBowlers,
+    },
+    boundaryTotals,
     hasLiveMatch: data.hasLiveMatch === true,
     updatedAtMs,
     fromCache,
