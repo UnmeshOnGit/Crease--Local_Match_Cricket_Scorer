@@ -192,6 +192,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (anyModalOpenRef.current) return;
+      if (document.querySelector('[role="dialog"]')) return;
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableEventTarget(e.target)) return;
 
