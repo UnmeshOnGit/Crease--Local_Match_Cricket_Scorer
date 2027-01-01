@@ -22,8 +22,8 @@ import {
   SharedTournamentBoundaryStats,
   subscribeToSharedMatch,
 } from '../lib/firestoreSync';
-import { BoundaryMilestoneData, BoundaryMilestoneModal } from './BoundaryMilestoneModal';
 import { CricketBallIcon } from './BrandLogo';
+import { CricketEventAnimData, CricketEventAnimation } from './CricketEventAnimation';
 import { MatchCharts } from './MatchCharts';
 import { OdometerScore } from './OdometerScore';
 import { RunRateProjected } from './RunRateProjected';
@@ -81,12 +81,17 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [sectionTab, setSectionTab] = useState<'scorecard' | 'charts'>('scorecard');
   const [justUpdated, setJustUpdated] = useState(false);
-  const [boundaryMilestone, setBoundaryMilestone] = useState<BoundaryMilestoneData | null>(null);
+  const [eventAnim, setEventAnim] = useState<CricketEventAnimData | null>(null);
 
   const userPinnedInningsRef = useRef(false);
   const prevUpdatedAtRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prevEventsRef = useRef<{ key: string; count: number; lastId: string | null } | null>(null);
+  const prevEventsRef = useRef<{
+    matchId: string;
+    innIdx: number;
+    count: number;
+    lastId: string | null;
+  } | null>(null);
   const overrideStatsRef = useRef<SharedTournamentBoundaryStats | undefined>(tournamentStatsOverride);
   overrideStatsRef.current = tournamentStatsOverride;
 
@@ -130,37 +135,74 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
           setSelectedIdx(Math.max(0, res.match.activeInningsIndex));
         }
 
-        // Detect new boundary in a tournament match and display 3.5s milestone popup
+        // Detect new live wicket, four, or six (also handles last-ball innings transition)
         const activeInnIdx = Math.max(0, res.match.activeInningsIndex);
-        const activeInn = res.match.innings[activeInnIdx];
-        const evs = activeInn?.events ?? [];
-        const lastEv = evs[evs.length - 1] ?? null;
-        const evKey = `${res.match.id}:${activeInnIdx}`;
         const prevEv = prevEventsRef.current;
+        const inspectInnIdx =
+          prevEv &&
+          prevEv.matchId === res.match.id &&
+          activeInnIdx > prevEv.innIdx &&
+          res.match.innings[prevEv.innIdx]
+            ? prevEv.innIdx
+            : activeInnIdx;
+        const inspectedInn = res.match.innings[inspectInnIdx];
+        const inspectedEvs = inspectedInn?.events ?? [];
+        const inspectedLastEv = inspectedEvs[inspectedEvs.length - 1] ?? null;
 
         if (
           prevEv &&
-          prevEv.key === evKey &&
-          evs.length > prevEv.count &&
-          lastEv &&
-          lastEv.id !== prevEv.lastId &&
-          lastEv.kind === 'ball'
+          prevEv.matchId === res.match.id &&
+          prevEv.innIdx === inspectInnIdx &&
+          inspectedEvs.length > prevEv.count &&
+          inspectedLastEv &&
+          inspectedLastEv.id !== prevEv.lastId &&
+          inspectedLastEv.kind === 'ball'
         ) {
-          const stats = res.tournamentStats ?? overrideStatsRef.current;
-          if (stats) {
-            const breakdown = getBallBreakdown(lastEv, res.match.settings);
-            if (breakdown.isFour || breakdown.isSix) {
-              setBoundaryMilestone({
-                id: lastEv.id,
-                kind: breakdown.isSix ? 'six' : 'four',
-                tournamentName: stats.tournamentName,
-                totalFours: stats.fours,
-                totalSixes: stats.sixes,
-              });
+          const breakdown = getBallBreakdown(inspectedLastEv, res.match.settings);
+          if (breakdown.isWicket || breakdown.isSix || breakdown.isFour) {
+            const battingTeam = getTeamById(res.match, inspectedInn.battingTeamId);
+            const stats = res.tournamentStats ?? overrideStatsRef.current;
+            const kind: CricketEventAnimData['kind'] = breakdown.isWicket
+              ? 'wicket'
+              : breakdown.isSix
+              ? 'six'
+              : 'four';
+
+            let subtitle: string | undefined;
+            if (kind === 'wicket' && inspectedLastEv.dismissal) {
+              const outName = getPlayerName(battingTeam, inspectedLastEv.dismissal.outBatsmanId);
+              subtitle = outName ? `${outName} is OUT!` : undefined;
+            } else {
+              const strikerName = getPlayerName(battingTeam, inspectedLastEv.strikerId);
+              subtitle = strikerName
+                ? `${strikerName} ${kind === 'six' ? 'smashed a 6!' : 'hit a 4!'}`
+                : undefined;
             }
+
+            setEventAnim({
+              id: inspectedLastEv.id,
+              kind,
+              subtitle,
+              tournament: stats
+                ? {
+                    name: stats.tournamentName,
+                    totalFours: stats.fours,
+                    totalSixes: stats.sixes,
+                  }
+                : undefined,
+            });
           }
         }
-        prevEventsRef.current = { key: evKey, count: evs.length, lastId: lastEv?.id ?? null };
+
+        const currentActiveInn = res.match.innings[activeInnIdx];
+        const currentActiveEvs = currentActiveInn?.events ?? [];
+        const currentActiveLast = currentActiveEvs[currentActiveEvs.length - 1] ?? null;
+        prevEventsRef.current = {
+          matchId: res.match.id,
+          innIdx: activeInnIdx,
+          count: currentActiveEvs.length,
+          lastId: currentActiveLast?.id ?? null,
+        };
 
         // Subtle live flash when a newer snapshot arrives from Firestore
         if (
@@ -257,10 +299,10 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
 
   return (
     <div className="min-h-dvh bg-[var(--canvas)] text-[var(--ink)]">
-      <BoundaryMilestoneModal
-        milestone={boundaryMilestone}
-        onDismiss={() => setBoundaryMilestone(null)}
-        durationMs={3500}
+      <CricketEventAnimation
+        event={eventAnim}
+        onDismiss={() => setEventAnim(null)}
+        durationMs={3400}
       />
       <header className="sticky top-0 z-20 h-[52px] bg-[var(--surface)]/95 backdrop-blur-md border-b border-[var(--border-subtle)] px-4 sm:px-6 flex items-center justify-between gap-3">
         <button
@@ -324,10 +366,7 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
               </p>
               {effectiveTournamentStats && (
                 <p className="mt-0.5 text-[11px] font-semibold text-[var(--accent)]">
-                  {effectiveTournamentStats.tournamentName}{' '}
-                  <span className="font-mono font-bold text-[var(--ink)] tabular-nums">
-                    · {effectiveTournamentStats.fours}×4 · {effectiveTournamentStats.sixes}×6
-                  </span>
+                  {effectiveTournamentStats.tournamentName}
                 </p>
               )}
               <h1 className="mt-1 text-lg sm:text-2xl font-extrabold tracking-tight">
