@@ -7,6 +7,7 @@ import {
   Moon,
   ShieldAlert,
   Sun,
+  Trophy,
   WifiOff,
 } from 'lucide-react';
 import {
@@ -25,6 +26,7 @@ import {
 import { CricketBallIcon } from './BrandLogo';
 import { CricketEventAnimData, CricketEventAnimation } from './CricketEventAnimation';
 import { MatchCharts } from './MatchCharts';
+import { MatchResultModal } from './MatchResultModal';
 import { OdometerScore } from './OdometerScore';
 import { RunRateProjected } from './RunRateProjected';
 
@@ -82,10 +84,12 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
   const [sectionTab, setSectionTab] = useState<'scorecard' | 'charts'>('scorecard');
   const [justUpdated, setJustUpdated] = useState(false);
   const [eventAnim, setEventAnim] = useState<CricketEventAnimData | null>(null);
+  const [resultModalOpen, setResultModalOpen] = useState(false);
 
   const userPinnedInningsRef = useRef(false);
   const prevUpdatedAtRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resultShownForMatchRef = useRef<string | null>(null);
   const prevEventsRef = useRef<{
     matchId: string;
     innIdx: number;
@@ -94,6 +98,26 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
   } | null>(null);
   const overrideStatsRef = useRef<SharedTournamentBoundaryStats | undefined>(tournamentStatsOverride);
   overrideStatsRef.current = tournamentStatsOverride;
+
+  // Show match result modal once match finishes, waiting for any final-ball animation to clear
+  useEffect(() => {
+    if (!data) return;
+    if (data.match.status !== 'completed') {
+      if (resultShownForMatchRef.current === data.match.id) {
+        resultShownForMatchRef.current = null;
+      }
+      setResultModalOpen(false);
+      return;
+    }
+    if (eventAnim) return;
+    if (resultShownForMatchRef.current === data.match.id) return;
+
+    const timer = window.setTimeout(() => {
+      resultShownForMatchRef.current = data.match.id;
+      setResultModalOpen(true);
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [data, eventAnim]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -304,6 +328,13 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
         onDismiss={() => setEventAnim(null)}
         durationMs={3400}
       />
+      <MatchResultModal
+        open={resultModalOpen && match.status === 'completed'}
+        match={match}
+        inningsStates={inningsStates}
+        result={result}
+        onClose={() => setResultModalOpen(false)}
+      />
       <header className="sticky top-0 z-20 h-[52px] bg-[var(--surface)]/95 backdrop-blur-md border-b border-[var(--border-subtle)] px-4 sm:px-6 flex items-center justify-between gap-3">
         <button
           type="button"
@@ -415,11 +446,23 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
             </div>
           )}
 
-          <p className="mt-2 text-sm font-bold text-[var(--accent)]">
-            {result.summary ||
-              data.resultSummary ||
-              `Toss: ${tossWinner.name} chose to ${match.toss.decision} first`}
-          </p>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-bold text-[var(--accent)]">
+              {result.summary ||
+                data.resultSummary ||
+                `Toss: ${tossWinner.name} chose to ${match.toss.decision} first`}
+            </p>
+            {match.status === 'completed' && (
+              <button
+                type="button"
+                onClick={() => setResultModalOpen(true)}
+                className="inline-flex items-center gap-1.5 min-h-[30px] px-3 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent)]/35 text-[var(--accent)] text-xs font-bold hover:opacity-90 transition-opacity shrink-0"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>View result</span>
+              </button>
+            )}
+          </div>
 
           {liveState &&
             isMatchLive &&
@@ -494,6 +537,131 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
               </div>
             )}
         </section>
+
+        {/* Individual 2nd-Innings Chase Status Card (slides below hero card with situation-based glow) */}
+        {liveState &&
+          liveState.target !== null &&
+          !liveState.isEnded &&
+          liveState.runsNeeded !== null &&
+          liveState.runsNeeded > 0 &&
+          (() => {
+            const ballsTotal = (liveState.maxOvers || match.settings.overs) * 6;
+            const ballsLeft = Math.max(0, liveState.ballsLeft ?? 0);
+            const runsNeeded = Math.max(0, liveState.runsNeeded ?? 0);
+            const target = liveState.target;
+            const ballsProgress = ballsTotal > 0 ? liveState.legalBalls / ballsTotal : 0;
+            const wicketsRatio =
+              liveState.maxWickets > 0 ? liveState.wickets / liveState.maxWickets : 0;
+            const initialRrr = ballsTotal > 0 ? (target / ballsTotal) * 6 : 6;
+            const rrr = liveState.requiredRunRate ?? 0;
+            const rrrRatio = initialRrr > 0 ? rrr / initialRrr : 1;
+            const redBallsThreshold = Math.min(12, Math.max(3, Math.ceil(ballsTotal * 0.25)));
+
+            const chaseTone: 'green' | 'amber' | 'red' =
+              ballsLeft <= redBallsThreshold ||
+              ballsProgress >= 0.78 ||
+              wicketsRatio >= 0.75 ||
+              rrr >= 12 ||
+              rrrRatio >= 1.55
+                ? 'red'
+                : ballsProgress >= 0.42 || wicketsRatio >= 0.45 || rrrRatio >= 1.2 || rrr >= 9
+                ? 'amber'
+                : 'green';
+
+            const toneStyles =
+              chaseTone === 'red'
+                ? {
+                    card: 'chase-glow-card-red border-red-500/60 bg-red-500/10 dark:bg-red-950/45',
+                    dot: 'bg-red-500',
+                    label: 'text-red-700 dark:text-red-300',
+                    value: 'text-red-950 dark:text-red-50',
+                    bar: 'bg-red-500',
+                    track: 'bg-red-500/20',
+                    badge: 'bg-red-500/15 text-red-700 dark:text-red-200 border-red-500/35',
+                  }
+                : chaseTone === 'amber'
+                ? {
+                    card: 'chase-glow-card-amber border-amber-500/60 bg-amber-500/10 dark:bg-amber-950/40',
+                    dot: 'bg-amber-500',
+                    label: 'text-amber-800 dark:text-amber-300',
+                    value: 'text-amber-950 dark:text-amber-50',
+                    bar: 'bg-amber-500',
+                    track: 'bg-amber-500/20',
+                    badge: 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/35',
+                  }
+                : {
+                    card: 'chase-glow-card-green border-emerald-500/55 bg-emerald-500/10 dark:bg-emerald-950/40',
+                    dot: 'bg-emerald-500',
+                    label: 'text-emerald-800 dark:text-emerald-300',
+                    value: 'text-emerald-950 dark:text-emerald-50',
+                    bar: 'bg-emerald-500',
+                    track: 'bg-emerald-500/20',
+                    badge: 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/35',
+                  };
+
+            const chasePct = Math.max(0, Math.min(100, Math.round((liveState.totalRuns / target) * 100)));
+
+            return (
+              <section
+                aria-label="Second innings chase target"
+                className={`rounded-2xl border overflow-hidden transition-colors duration-700 ${toneStyles.card}`}
+              >
+                <div className="px-4 py-3 sm:px-5 sm:py-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
+                        <span
+                          className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${toneStyles.dot}`}
+                        />
+                        <span
+                          className={`relative inline-flex rounded-full h-2.5 w-2.5 ${toneStyles.dot}`}
+                        />
+                      </span>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md border font-mono text-[11px] font-extrabold tabular-nums ${toneStyles.badge}`}
+                      >
+                        Target {target}
+                      </span>
+                      {liveBattingTeam && (
+                        <span className={`text-[11px] font-bold uppercase tracking-wide ${toneStyles.label}`}>
+                          {liveBattingTeam.shortName} Chase
+                        </span>
+                      )}
+                    </div>
+
+                    <p
+                      className={`mt-1.5 font-display text-lg sm:text-2xl font-black tracking-tight tabular-nums leading-tight ${toneStyles.value}`}
+                    >
+                      Need {runsNeeded} off {ballsLeft}b
+                    </p>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    {liveState.requiredRunRate !== null && (
+                      <p className={`font-mono text-sm sm:text-base font-black tabular-nums ${toneStyles.value}`}>
+                        RRR {formatRate(liveState.requiredRunRate)}
+                      </p>
+                    )}
+                    <p className={`text-[11px] font-mono font-semibold tabular-nums ${toneStyles.label}`}>
+                      {ballsLeft <= 6
+                        ? ballsLeft === 1
+                          ? 'Last ball!'
+                          : 'Final over'
+                        : `${Math.floor(ballsLeft / 6)}.${ballsLeft % 6} ov left`}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Progress bar from start to target */}
+                <div className={`h-1.5 w-full ${toneStyles.track}`}>
+                  <div
+                    className={`h-full transition-all duration-700 ${toneStyles.bar}`}
+                    style={{ width: `${chasePct}%` }}
+                  />
+                </div>
+              </section>
+            );
+          })()}
 
         {/* Scorecard / Charts section toggle */}
         <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--surface-muted)]">
