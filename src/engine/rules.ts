@@ -1349,3 +1349,62 @@ export function getShortTeamName(name: string): string {
   }
   return cleaned.slice(0, 3).toUpperCase();
 }
+
+export interface BallOutcomeBreakdown {
+  zeros: number;
+  ones: number;
+  twos: number;
+  threes: number;
+  fours: number;
+  sixes: number;
+  others: number;
+  totalBalls: number;
+}
+
+/**
+ * Counts scoring outcomes across one or more innings using balls faced
+ * (matches batters' 4s/6s tallies on the scorecard, excluding wides and non-balls).
+ */
+export function calculateBallOutcomes(
+  inningsList: InningsRecord[],
+  settings: MatchSettings
+): BallOutcomeBreakdown {
+  const counts: BallOutcomeBreakdown = {
+    zeros: 0,
+    ones: 0,
+    twos: 0,
+    threes: 0,
+    fours: 0,
+    sixes: 0,
+    others: 0,
+    totalBalls: 0,
+  };
+
+  for (const inn of inningsList) {
+    for (const ev of inn.events) {
+      if (ev.kind !== 'ball') continue;
+      const b = getBallBreakdown(ev, settings);
+      if (!b.isBallFaced) continue;
+
+      counts.totalBalls += 1;
+      if (b.isFour) {
+        counts.fours += 1;
+      } else if (b.isSix) {
+        counts.sixes += 1;
+      } else if (b.batsmanRuns === 0) {
+        counts.zeros += 1;
+      } else if (b.batsmanRuns === 1) {
+        counts.ones += 1;
+      } else if (b.batsmanRuns === 2) {
+        counts.twos += 1;
+      } else if (b.batsmanRuns === 3) {
+        counts.threes += 1;
+      } else {
+        counts.others += 1;
+      }
+    }
+  }
+
+  return counts;
+}
+
