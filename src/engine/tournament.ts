@@ -1,4 +1,4 @@
-import { deriveInningsState, deriveMatchResult, formatOvers, getTeamById } from './rules';
+import { deriveInningsState, deriveMatchResult, formatOvers, getBallBreakdown, getTeamById } from './rules';
 import {
   DrawMethod,
   LeaderboardBatter,
@@ -1571,3 +1571,38 @@ export function formatNRR(nrr: number): string {
   const sign = nrr >= 0 ? '+' : '';
   return `${sign}${nrr.toFixed(3)}`;
 }
+
+export interface BoundaryTotals {
+  fours: number;
+  sixes: number;
+}
+
+export function calculateMatchBoundaryTotals(match: Match): BoundaryTotals {
+  let fours = 0;
+  let sixes = 0;
+  for (const inn of match.innings) {
+    for (const ev of inn.events) {
+      if (ev.kind !== 'ball') continue;
+      const b = getBallBreakdown(ev, match.settings);
+      if (b.isFour) fours += 1;
+      if (b.isSix) sixes += 1;
+    }
+  }
+  return { fours, sixes };
+}
+
+export function calculateTournamentBoundaryTotals(
+  tournamentId: string,
+  matches: Match[]
+): BoundaryTotals {
+  let fours = 0;
+  let sixes = 0;
+  for (const m of matches) {
+    if (m.tournamentId !== tournamentId) continue;
+    const t = calculateMatchBoundaryTotals(m);
+    fours += t.fours;
+    sixes += t.sixes;
+  }
+  return { fours, sixes };
+}
+
