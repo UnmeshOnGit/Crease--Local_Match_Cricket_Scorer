@@ -38,7 +38,7 @@ import {
   getTeamById,
   undoLastEvent,
 } from './engine/rules';
-import { syncTournamentBracket } from './engine/tournament';
+import { calculateTournamentBoundaryTotals, syncTournamentBracket } from './engine/tournament';
 import {
   InningsRecord,
   Match,
@@ -507,8 +507,23 @@ export default function App() {
     }
 
     if (user) {
+      const tourForStats = nextMatch.tournamentId
+        ? tournaments.find((t) => t.id === nextMatch.tournamentId)
+        : undefined;
+      const tourBoundaryStats = tourForStats
+        ? (() => {
+            const totals = calculateTournamentBoundaryTotals(tourForStats.id, nextList);
+            return {
+              tournamentId: tourForStats.id,
+              tournamentName: tourForStats.name,
+              fours: totals.fours,
+              sixes: totals.sixes,
+            };
+          })()
+        : undefined;
       syncSharedSnapshotIfLinked(user.uid, nextMatch, {
         immediate: nextMatch.status === 'completed' || nextMatch.status === 'innings_break',
+        tournamentStats: tourBoundaryStats,
       });
     }
 
@@ -778,7 +793,21 @@ export default function App() {
     }
     setShareBusy(true);
     try {
-      const sid = await createOrUpdateShareLink(user.uid, match);
+      const tourForShare = match.tournamentId
+        ? tournaments.find((t) => t.id === match.tournamentId)
+        : undefined;
+      const shareTournamentStats = tourForShare
+        ? (() => {
+            const totals = calculateTournamentBoundaryTotals(tourForShare.id, matches);
+            return {
+              tournamentId: tourForShare.id,
+              tournamentName: tourForShare.name,
+              fours: totals.fours,
+              sixes: totals.sixes,
+            };
+          })()
+        : undefined;
+      const sid = await createOrUpdateShareLink(user.uid, match, shareTournamentStats);
       const url = `${window.location.origin}${window.location.pathname}?share=${sid}`;
       try {
         await navigator.clipboard.writeText(url);
@@ -1229,6 +1258,7 @@ export default function App() {
                 tournamentName: activeTournament.name,
                 matchNumber: matchNumber && matchNumber > 0 ? matchNumber : undefined,
                 fixtureLabel: activeFixture?.label,
+                boundaries: calculateTournamentBoundaryTotals(activeTournament.id, matches),
               }
             : undefined;
 
