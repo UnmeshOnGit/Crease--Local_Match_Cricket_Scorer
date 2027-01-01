@@ -18,7 +18,9 @@ import {
   SharedMatchSummary,
   subscribeToSharedTournament,
 } from '../lib/firestoreSync';
+import { BoundaryMilestoneData, BoundaryMilestoneModal } from './BoundaryMilestoneModal';
 import { CricketBallIcon } from './BrandLogo';
+import { OdometerScore } from './OdometerScore';
 import { RunRateProjected } from './RunRateProjected';
 import { SharedMatchView } from './SharedMatchView';
 
@@ -165,9 +167,13 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
   const [tab, setTab] = useState<HubTab>('fixtures');
   const [openMatchShareId, setOpenMatchShareId] = useState<string | null>(null);
   const [justUpdated, setJustUpdated] = useState(false);
+  const [boundaryMilestone, setBoundaryMilestone] = useState<BoundaryMilestoneData | null>(null);
 
   const prevUpdatedAtRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevBoundariesRef = useRef<{ fours: number; sixes: number } | null>(null);
+  const openMatchShareIdRef = useRef<string | null>(openMatchShareId);
+  openMatchShareIdRef.current = openMatchShareId;
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -202,6 +208,25 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
 
         setError('');
         setData(res);
+
+        const prevB = prevBoundariesRef.current;
+        if (prevB && !openMatchShareIdRef.current) {
+          const addedSixes = res.boundaryTotals.sixes - prevB.sixes;
+          const addedFours = res.boundaryTotals.fours - prevB.fours;
+          if (addedSixes > 0 || addedFours > 0) {
+            setBoundaryMilestone({
+              id: `${res.shareId}_${res.boundaryTotals.fours}_${res.boundaryTotals.sixes}_${Date.now()}`,
+              kind: addedSixes > 0 ? 'six' : 'four',
+              tournamentName: res.name,
+              totalFours: res.boundaryTotals.fours,
+              totalSixes: res.boundaryTotals.sixes,
+            });
+          }
+        }
+        prevBoundariesRef.current = {
+          fours: res.boundaryTotals.fours,
+          sixes: res.boundaryTotals.sixes,
+        };
 
         if (
           prevUpdatedAtRef.current !== null &&
@@ -269,6 +294,16 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
       <SharedMatchView
         shareId={openMatchShareId}
         backLabel="Back to tournament"
+        tournamentStatsOverride={
+          data
+            ? {
+                tournamentId: data.tournamentId,
+                tournamentName: data.name,
+                fours: data.boundaryTotals.fours,
+                sixes: data.boundaryTotals.sixes,
+              }
+            : undefined
+        }
         theme={theme}
         onToggleTheme={onToggleTheme}
         onExit={() => setOpenMatchShareId(null)}
@@ -308,7 +343,7 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
     );
   }
 
-  const { tournament, matchShares, matchSummaries, groupTables, leaderboards } = data;
+  const { tournament, matchShares, matchSummaries, groupTables, leaderboards, boundaryTotals } = data;
   const updatedTimeText = formatUpdatedTime(data.updatedAtMs);
   const showOfflineBanner = !isOnline || connectionLost || Boolean(data.fromCache);
   const hasAnyLive = liveFixtures.length > 0 || data.hasLiveMatch;
@@ -341,7 +376,7 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
           <span key={`${summary.matchId}_${idx}`} className="inline-flex items-baseline gap-1.5">
             <span className="font-semibold text-[var(--ink-muted)]">{inn.shortName}</span>
             <span className="font-extrabold">
-              {inn.runs}/{inn.wickets}
+              <OdometerScore runs={inn.runs} wickets={inn.wickets} />
             </span>
             <span className="text-[var(--ink-muted)]">({inn.oversText})</span>
           </span>
@@ -510,7 +545,7 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
                                     : 'font-bold text-[var(--ink-muted)]'
                                 }
                               >
-                                {inn.runs}/{inn.wickets}
+                                <OdometerScore runs={inn.runs} wickets={inn.wickets} />
                               </span>
                               <span className="text-xs text-[var(--ink-muted)] ml-1.5">
                                 ({inn.oversText} ov)
@@ -813,8 +848,7 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
                     const winnerId = fix.winnerTeamId ?? fix.decisionWinnerTeamId ?? null;
                     const scoreForTeam = (teamId: string | null) => {
                       if (!summary || !teamId) return null;
-                      const found = summary.inningsScores.find((s) => s.teamId === teamId);
-                      return found ? `${found.runs}/${found.wickets} (${found.oversText})` : null;
+                      return summary.inningsScores.find((s) => s.teamId === teamId) ?? null;
                     };
                     const scoreA = scoreForTeam(fix.teamAId);
                     const scoreB = scoreForTeam(fix.teamBId);
@@ -871,8 +905,9 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
                               {getTeamShort(tournament, fix.teamAId, fix.placeholderA)}
                             </span>
                             {scoreA && (
-                              <span className="font-mono text-xs font-bold tabular-nums text-[var(--ink)] shrink-0">
-                                {scoreA}
+                              <span className="font-mono text-xs font-bold tabular-nums text-[var(--ink)] shrink-0 inline-flex items-baseline gap-1">
+                                <OdometerScore runs={scoreA.runs} wickets={scoreA.wickets} />
+                                <span className="text-[var(--ink-muted)]">({scoreA.oversText})</span>
                               </span>
                             )}
                           </div>
@@ -887,8 +922,9 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
                               {getTeamShort(tournament, fix.teamBId, fix.placeholderB)}
                             </span>
                             {scoreB && (
-                              <span className="font-mono text-xs font-bold tabular-nums text-[var(--ink)] shrink-0">
-                                {scoreB}
+                              <span className="font-mono text-xs font-bold tabular-nums text-[var(--ink)] shrink-0 inline-flex items-baseline gap-1">
+                                <OdometerScore runs={scoreB.runs} wickets={scoreB.wickets} />
+                                <span className="text-[var(--ink-muted)]">({scoreB.oversText})</span>
                               </span>
                             )}
                           </div>
@@ -917,7 +953,34 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
 
         {/* TOP PERFORMERS TAB */}
         {activeTab === 'stats' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-4">
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-4">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)] mb-3">
+                Tournament boundaries
+              </h2>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/30 px-3 py-2.5 text-center">
+                  <p className="font-mono text-2xl font-black text-[var(--accent)] tabular-nums leading-none">
+                    {boundaryTotals.fours}
+                  </p>
+                  <p className="mt-1 text-[11px] font-bold text-[var(--ink-muted)]">Fours (4s)</p>
+                </div>
+                <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)]/30 px-3 py-2.5 text-center">
+                  <p className="font-mono text-2xl font-black text-[var(--amber)] tabular-nums leading-none">
+                    {boundaryTotals.sixes}
+                  </p>
+                  <p className="mt-1 text-[11px] font-bold text-[var(--ink-muted)]">Sixes (6s)</p>
+                </div>
+                <div className="rounded-xl bg-[var(--surface-muted)] border border-[var(--border-subtle)] px-3 py-2.5 text-center">
+                  <p className="font-mono text-2xl font-black text-[var(--ink)] tabular-nums leading-none">
+                    {boundaryTotals.fours + boundaryTotals.sixes}
+                  </p>
+                  <p className="mt-1 text-[11px] font-bold text-[var(--ink-muted)]">Total</p>
+                </div>
+              </div>
+            </section>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--border-subtle)]">
                 <h2 className="text-sm font-bold text-[var(--ink)]">Top run scorers</h2>
@@ -1008,9 +1071,15 @@ export const SharedTournamentView: React.FC<SharedTournamentViewProps> = ({
                 </div>
               )}
             </section>
+            </div>
           </div>
         )}
       </main>
+      <BoundaryMilestoneModal
+        milestone={boundaryMilestone}
+        onDismiss={() => setBoundaryMilestone(null)}
+        durationMs={3500}
+      />
     </div>
   );
 };
