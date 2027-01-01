@@ -21,6 +21,7 @@ function createDb(): Firestore {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
+        ...(typeof window !== 'undefined' ? { experimentalForceLongPolling: true } : {}),
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -94,11 +95,13 @@ let connectionTested = false;
 
 export async function testConnection(): Promise<void> {
   if (connectionTested) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   connectionTested = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
+      connectionTested = false;
       console.warn('Firestore client is currently offline; using local cache.');
     }
   }
