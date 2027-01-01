@@ -29,6 +29,20 @@ interface LandingPageProps {
   onOpenPrivacy: () => void;
 }
 
+const APK_DOWNLOAD_URL = '/download/crease.apk';
+const APK_FILENAME = 'crease.apk';
+
+const AndroidIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M17.6 9.48l1.84-3.18c.16-.31.04-.69-.26-.85-.29-.15-.65-.06-.83.22l-1.88 3.24a11.46 11.46 0 0 0-8.94 0L5.65 5.67c-.19-.29-.58-.38-.87-.2-.28.18-.37.54-.22.83L6.4 9.48A10.78 10.78 0 0 0 2 18h20a10.78 10.78 0 0 0-4.4-8.52ZM8.5 14.75a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Zm7 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Z" />
+  </svg>
+);
+
 const FEATURES = [
   {
     icon: Smartphone,
@@ -160,6 +174,50 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [transformed, setTransformed] = useState(false);
   const [showcaseTab, setShowcaseTab] = useState<'dashboard' | 'batting' | 'bowling' | 'points'>('dashboard');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
+  const downloadTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (downloadTimerRef.current !== null) {
+        window.clearTimeout(downloadTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showDownloadNotice = (message: string) => {
+    setDownloadNotice(message);
+    if (downloadTimerRef.current !== null) {
+      window.clearTimeout(downloadTimerRef.current);
+    }
+    downloadTimerRef.current = window.setTimeout(() => {
+      setDownloadNotice(null);
+    }, 5000);
+  };
+
+  const handleDownloadApp = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    try {
+      const res = await fetch(APK_DOWNLOAD_URL, { method: 'HEAD', cache: 'no-store' });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if ((res.ok && !contentType.includes('text/html')) || res.status === 405) {
+        const link = document.createElement('a');
+        link.href = APK_DOWNLOAD_URL;
+        link.download = APK_FILENAME;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setDownloadNotice(null);
+        return;
+      }
+      showDownloadNotice('APK not uploaded yet. Place crease.apk inside public/download/.');
+    } catch {
+      showDownloadNotice('Unable to download right now. Please try again.');
+    }
+  };
 
   // Real sample match & tournament for showcase (uses app's actual components & engine)
   const [showcaseMatch, setShowcaseMatch] = useState<Match>(() => createSampleMatch());
@@ -410,7 +468,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Tap runs, extras, and wickets from one screen. Automatic rules, live run rates,
               full scorecards, and group-to-knockout tournaments—working offline right at the ground.
             </p>
-            <div className="mt-8 flex flex-col sm:flex-row gap-3">
+            <div className="mt-8 flex flex-col sm:flex-row sm:flex-wrap gap-3">
               <button
                 type="button"
                 onClick={onGetStarted}
@@ -427,7 +485,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <Play className="w-4 h-4" />
                 Try Product
               </button>
+              <a
+                href={APK_DOWNLOAD_URL}
+                download={APK_FILENAME}
+                onClick={handleDownloadApp}
+                className="min-h-[52px] px-7 rounded-xl bg-[#145c38]/90 hover:bg-[#145c38] backdrop-blur-sm border border-[#86efac]/50 active:scale-[0.98] text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-all shadow-lg"
+              >
+                <AndroidIcon className="w-5 h-5 text-[#86efac]" />
+                Download App
+              </a>
             </div>
+            {downloadNotice && (
+              <p
+                role="status"
+                className="mt-3 text-xs sm:text-sm font-semibold text-[#fef08a]"
+              >
+                {downloadNotice}
+              </p>
+            )}
           </div>
         </div>
 
@@ -845,7 +920,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <p className="mt-3 text-base text-white/75 max-w-lg mx-auto">
             Create a free account to sync matches across devices, or launch the guest scorer with no login.
           </p>
-          <div className="mt-8 flex flex-col sm:flex-row justify-center gap-3">
+          <div className="mt-8 flex flex-col sm:flex-row sm:flex-wrap justify-center gap-3">
             <button
               type="button"
               onClick={onGetStarted}
@@ -861,7 +936,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             >
               Try Product
             </button>
+            <a
+              href={APK_DOWNLOAD_URL}
+              download={APK_FILENAME}
+              onClick={handleDownloadApp}
+              className="min-h-[52px] px-7 rounded-xl bg-[#145c38] hover:bg-[#0e462a] border border-[#86efac]/40 text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <AndroidIcon className="w-5 h-5 text-[#86efac]" />
+              Download App
+            </a>
           </div>
+          {downloadNotice && (
+            <p
+              role="status"
+              className="mt-3 text-xs sm:text-sm font-semibold text-[#fef08a]"
+            >
+              {downloadNotice}
+            </p>
+          )}
         </div>
       </section>
 
