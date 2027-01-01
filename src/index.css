@@ -358,3 +358,375 @@
   transform-origin: left center;
   animation: boundary-timer-shrink 3.5s linear forwards;
 }
+
+/* Shared scorecard graphic event animations (4, 6, W + happy/crying duck) */
+@keyframes cea-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cea-ball-ease-in {
+  0% {
+    opacity: 0;
+    transform: translate(-42vw, 18vh) scale(0.18) rotate(-540deg);
+  }
+  42% {
+    opacity: 1;
+    transform: translate(0, -10px) scale(1.1) rotate(-35deg);
+  }
+  62% {
+    transform: translate(0, 4px) scale(0.96) rotate(8deg);
+  }
+  80% {
+    transform: translate(0, -2px) scale(1.02) rotate(-2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes cea-ball-float {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes cea-seam-spin {
+  0% {
+    transform: rotate(-320deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes cea-badge-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.25);
+  }
+  55% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  80% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cea-ring-expand {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  35% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.25);
+  }
+}
+
+@keyframes cea-burst-particle {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(var(--ang, 0deg)) translateX(18px) scale(0.2);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(var(--ang, 0deg)) translateX(var(--dist, 120px)) scale(1);
+  }
+}
+
+@keyframes cea-duck-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.6);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cea-duck-happy-hop {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  25% {
+    transform: translateY(-10px) rotate(-5deg);
+  }
+  50% {
+    transform: translateY(0) rotate(0deg);
+  }
+  75% {
+    transform: translateY(-10px) rotate(5deg);
+  }
+}
+
+@keyframes cea-duck-super-hop {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  25% {
+    transform: translateY(-16px) rotate(-7deg) scale(1.05);
+  }
+  50% {
+    transform: translateY(0) rotate(0deg) scale(0.98);
+  }
+  75% {
+    transform: translateY(-16px) rotate(7deg) scale(1.05);
+  }
+}
+
+@keyframes cea-wing-flap {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-28deg);
+  }
+}
+
+@keyframes cea-wing-flap-right {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(28deg);
+  }
+}
+
+@keyframes cea-duck-sad-shake {
+  0%,
+  100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  20% {
+    transform: translateX(-2px) rotate(-2deg);
+  }
+  40% {
+    transform: translateX(2px) rotate(2deg);
+  }
+  60% {
+    transform: translateX(-1.5px) rotate(-1.5deg);
+  }
+  80% {
+    transform: translateX(1.5px) rotate(1deg);
+  }
+}
+
+@keyframes cea-tear-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.5);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(2px) scale(1);
+  }
+  85% {
+    opacity: 0.9;
+    transform: translateY(20px) scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.4);
+  }
+}
+
+@keyframes cea-sparkle {
+  0%,
+  100% {
+    opacity: 0;
+    transform: scale(0.3) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1) rotate(25deg);
+  }
+}
+
+@keyframes cea-bail-left {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) rotate(0deg);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.25;
+    transform: translate(-36px, -28px) rotate(-52deg);
+  }
+}
+
+@keyframes cea-bail-right {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) rotate(0deg);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.25;
+    transform: translate(36px, -24px) rotate(48deg);
+  }
+}
+
+@keyframes cea-ribbon-up {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.cea-backdrop {
+  animation: cea-backdrop-in 240ms ease-out forwards;
+}
+
+.cea-ball-enter {
+  animation: cea-ball-ease-in 820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.cea-ball-float {
+  animation: cea-ball-float 1.8s 850ms ease-in-out infinite;
+}
+
+.cea-seam-spin {
+  transform-origin: 80px 80px;
+  animation: cea-seam-spin 820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.cea-badge-pop {
+  animation: cea-badge-pop 860ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.cea-ring {
+  animation: cea-ring-expand 1.3s 420ms ease-out infinite;
+}
+
+.cea-ring-delay {
+  animation: cea-ring-expand 1.3s 820ms ease-out infinite;
+}
+
+.cea-particle {
+  animation: cea-burst-particle 1.15s 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.cea-duck-enter {
+  animation: cea-duck-enter 520ms 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cea-duck-happy {
+  transform-origin: center bottom;
+  animation: cea-duck-happy-hop 0.9s 950ms ease-in-out infinite;
+}
+
+.cea-duck-super {
+  transform-origin: center bottom;
+  animation: cea-duck-super-hop 0.72s 950ms ease-in-out infinite;
+}
+
+.cea-wing-left {
+  transform-origin: 36px 64px;
+  animation: cea-wing-flap 0.36s 950ms ease-in-out infinite;
+}
+
+.cea-wing-right {
+  transform-origin: 84px 64px;
+  animation: cea-wing-flap-right 0.36s 950ms ease-in-out infinite;
+}
+
+.cea-duck-sad {
+  transform-origin: center bottom;
+  animation: cea-duck-sad-shake 1.4s 900ms ease-in-out infinite;
+}
+
+.cea-tear-l {
+  animation: cea-tear-drop 0.95s 850ms ease-in infinite;
+}
+
+.cea-tear-r {
+  animation: cea-tear-drop 0.95s 1.2s ease-in infinite;
+}
+
+.cea-sparkle-1 {
+  animation: cea-sparkle 1.2s 700ms ease-in-out infinite;
+}
+
+.cea-sparkle-2 {
+  animation: cea-sparkle 1.2s 1.1s ease-in-out infinite;
+}
+
+.cea-bail-left {
+  transform-origin: 20px 10px;
+  animation: cea-bail-left 1.1s 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cea-bail-right {
+  transform-origin: 20px 10px;
+  animation: cea-bail-right 1.1s 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cea-ribbon-up {
+  animation: cea-ribbon-up 420ms 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cea-backdrop,
+  .cea-ball-enter,
+  .cea-ball-float,
+  .cea-seam-spin,
+  .cea-badge-pop,
+  .cea-ring,
+  .cea-ring-delay,
+  .cea-particle,
+  .cea-duck-enter,
+  .cea-duck-happy,
+  .cea-duck-super,
+  .cea-wing-left,
+  .cea-wing-right,
+  .cea-duck-sad,
+  .cea-tear-l,
+  .cea-tear-r,
+  .cea-sparkle-1,
+  .cea-sparkle-2,
+  .cea-bail-left,
+  .cea-bail-right,
+  .cea-ribbon-up {
+    animation: none !important;
+  }
+}
+
