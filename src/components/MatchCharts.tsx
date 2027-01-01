@@ -1,5 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { formatRate, getPlayerName, getTeamById } from '../engine/rules';
+import {
+  BallOutcomeBreakdown,
+  calculateBallOutcomes,
+  formatRate,
+  getPlayerName,
+  getTeamById,
+} from '../engine/rules';
 import { DerivedInningsState, Match, Team } from '../engine/types';
 
 interface MatchChartsProps {
@@ -237,6 +243,310 @@ export const PartnershipsChart: React.FC<{
         })}
       </div>
     </div>
+  );
+};
+
+interface OutcomeSliceConfig {
+  key: keyof Omit<BallOutcomeBreakdown, 'totalBalls'>;
+  label: string;
+  shortLabel: string;
+  color: string;
+}
+
+const OUTCOME_SLICES: OutcomeSliceConfig[] = [
+  { key: 'zeros', label: '0 runs (Dots)', shortLabel: '0s', color: '#94a3b8' },
+  { key: 'ones', label: '1 run', shortLabel: '1s', color: '#2563eb' },
+  { key: 'twos', label: '2 runs', shortLabel: '2s', color: '#0d9488' },
+  { key: 'threes', label: '3 runs', shortLabel: '3s', color: '#7c3aed' },
+  { key: 'fours', label: 'Fours (4)', shortLabel: '4s', color: '#145c38' },
+  { key: 'sixes', label: 'Sixes (6)', shortLabel: '6s', color: '#d97706' },
+  { key: 'others', label: 'Other (4+/5)', shortLabel: 'Oth', color: '#db2777' },
+];
+
+function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
+  const rad = ((angleDeg - 90) * Math.PI) / 180;
+  return {
+    x: cx + r * Math.cos(rad),
+    y: cy + r * Math.sin(rad),
+  };
+}
+
+function buildDonutArcPath(
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  startAngle: number,
+  endAngle: number
+): string {
+  const startOuter = polarToCartesian(cx, cy, outerR, endAngle);
+  const endOuter = polarToCartesian(cx, cy, outerR, startAngle);
+  const startInner = polarToCartesian(cx, cy, innerR, startAngle);
+  const endInner = polarToCartesian(cx, cy, innerR, endAngle);
+  const largeArc = endAngle - startAngle > 180 ? 1 : 0;
+
+  return [
+    `M ${startOuter.x.toFixed(2)} ${startOuter.y.toFixed(2)}`,
+    `A ${outerR} ${outerR} 0 ${largeArc} 0 ${endOuter.x.toFixed(2)} ${endOuter.y.toFixed(2)}`,
+    `L ${startInner.x.toFixed(2)} ${startInner.y.toFixed(2)}`,
+    `A ${innerR} ${innerR} 0 ${largeArc} 1 ${endInner.x.toFixed(2)} ${endInner.y.toFixed(2)}`,
+    'Z',
+  ].join(' ');
+}
+
+const BallOutcomePieCard: React.FC<{ match: Match; inningsStates: DerivedInningsState[] }> = ({
+  match,
+  inningsStates,
+}) => {
+  // 'all' = combined across innings; number = index into match.innings
+  const [scope, setScope] = useState<'all' | number>('all');
+  const [activeKey, setActiveKey] = useState<OutcomeSliceConfig['key'] | null>(null);
+
+  const effectiveScope: 'all' | number =
+    typeof scope === 'number' && !match.innings[scope] ? 'all' : scope;
+
+  const targetInnings = useMemo(() => {
+    if (effectiveScope === 'all') {
+      const reg = match.innings.filter((inn) => !inn.isSuperOver);
+      return reg.length > 0 ? reg : match.innings;
+    }
+    const chosen = match.innings[effectiveScope];
+    return chosen ? [chosen] : [];
+  }, [match.innings, effectiveScope]);
+
+  const breakdown = useMemo(
+    () => calculateBallOutcomes(targetInnings, match.settings),
+    [targetInnings, match.settings]
+  );
+
+  const tableRows = useMemo(() => {
+    return OUTCOME_SLICES.filter((s) => s.key !== 'others' || breakdown.others > 0).map((cfg) => {
+      const count = breakdown[cfg.key];
+      const pct = breakdown.totalBalls > 0 ? (count / breakdown.totalBalls) * 100 : 0;
+      return { ...cfg, count, pct };
+    });
+  }, [breakdown]);
+
+  const slices = useMemo(() => {
+    if (breakdown.totalBalls === 0) return [];
+    let angle = 0;
+    return tableRows
+      .filter((r) => r.count > 0)
+      .map((r) => {
+        const sweep = (r.count / breakdown.totalBalls) * 360;
+        const start = angle;
+        const end = angle + sweep;
+        angle = end;
+        return { ...r, startAngle: start, endAngle: end };
+      });
+  }, [tableRows, breakdown.totalBalls]);
+
+  const activeSlice = activeKey ? tableRows.find((r) => r.key === activeKey) ?? null : null;
+
+  const size = 220;
+  const cx = size / 2;
+  const cy = size / 2;
+  const baseOuterR = 92;
+  const innerR = 50;
+
+  return (
+    <section
+      aria-label="Ball outcome pie chart"
+      className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-4 sm:p-5"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+        <div>
+          <h3 className="text-sm sm:text-base font-bold text-[var(--ink)]">Ball outcomes</h3>
+          <p className="text-xs text-[var(--ink-muted)]">
+            Distribution of 0s, 1s, 2s, 3s, fours, and sixes (balls faced)
+          </p>
+        </div>
+        <span className="font-mono text-xs font-bold text-[var(--ink-muted)] tabular-nums">
+          {breakdown.totalBalls} ball{breakdown.totalBalls === 1 ? '' : 's'}
+        </span>
+      </div>
+
+      {/* Scope Switcher: Both innings combined + each individual inning */}
+      {match.innings.length > 0 && (
+        <div className="mb-4 flex items-center gap-1.5 p-1 rounded-xl bg-[var(--surface-muted)] overflow-x-auto no-scrollbar">
+          {match.innings.length > 1 && (
+            <button
+              type="button"
+              onClick={() => {
+                setScope('all');
+                setActiveKey(null);
+              }}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                effectiveScope === 'all'
+                  ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              Both innings
+            </button>
+          )}
+          {match.innings.map((inn, idx) => {
+            const st = inningsStates[idx];
+            const team = getTeamById(match, inn.battingTeamId);
+            const label = inn.isSuperOver
+              ? `SO${inn.superOverRound ?? 1} · ${team.shortName}`
+              : `${idx === 0 ? '1st' : '2nd'} · ${team.shortName}${
+                  st ? ` (${st.totalRuns}/${st.wickets})` : ''
+                }`;
+            const isActive =
+              match.innings.length === 1 ? true : effectiveScope === idx;
+            return (
+              <button
+                key={`${inn.number}-${idx}`}
+                type="button"
+                onClick={() => {
+                  setScope(idx);
+                  setActiveKey(null);
+                }}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-bold font-mono tabular-nums whitespace-nowrap transition-colors ${
+                  isActive
+                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {breakdown.totalBalls === 0 ? (
+        <p className="mt-4 mb-2 text-xs text-[var(--ink-muted)] text-center">
+          Ball outcome chart will appear once deliveries are bowled.
+        </p>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
+          {/* Interactive Donut / Pie Chart */}
+          <div className="flex flex-col items-center justify-center">
+            <svg
+              viewBox={`0 0 ${size} ${size}`}
+              className="w-full max-w-[220px] h-auto select-none"
+              role="img"
+              aria-label="Pie chart showing ball outcomes for 0, 1, 2, 3, fours, and sixes"
+              onMouseLeave={() => setActiveKey(null)}
+            >
+              {slices.length === 1 ? (
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={(baseOuterR + innerR) / 2}
+                  fill="none"
+                  stroke={slices[0].color}
+                  strokeWidth={baseOuterR - innerR}
+                  className="cursor-pointer transition-opacity"
+                  onMouseEnter={() => setActiveKey(slices[0].key)}
+                  onClick={() =>
+                    setActiveKey((prev) => (prev === slices[0].key ? null : slices[0].key))
+                  }
+                />
+              ) : (
+                slices.map((s) => {
+                  const isActive = activeKey === s.key;
+                  const outerR = isActive ? baseOuterR + 6 : baseOuterR;
+                  const dimmed = activeKey !== null && !isActive;
+                  return (
+                    <path
+                      key={s.key}
+                      d={buildDonutArcPath(cx, cy, outerR, innerR, s.startAngle, s.endAngle)}
+                      fill={s.color}
+                      stroke="var(--surface)"
+                      strokeWidth={2}
+                      opacity={dimmed ? 0.35 : 1}
+                      className="cursor-pointer transition-all duration-150"
+                      onMouseEnter={() => setActiveKey(s.key)}
+                      onClick={() => setActiveKey((prev) => (prev === s.key ? null : s.key))}
+                    />
+                  );
+                })
+              )}
+
+              {/* Center metric readout */}
+              <text
+                x={cx}
+                y={cy - 4}
+                textAnchor="middle"
+                className="fill-[var(--ink)] font-mono text-[28px] font-black"
+              >
+                {activeSlice ? activeSlice.count : breakdown.totalBalls}
+              </text>
+              <text
+                x={cx}
+                y={cy + 14}
+                textAnchor="middle"
+                className="fill-[var(--ink-muted)] text-[10px] font-bold uppercase tracking-wide"
+              >
+                {activeSlice
+                  ? `${activeSlice.shortLabel} · ${activeSlice.pct.toFixed(1)}%`
+                  : 'Total balls'}
+              </text>
+            </svg>
+          </div>
+
+          {/* Count & Share Summary Table */}
+          <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)]">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-[var(--surface-muted)] border-b border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--ink-muted)]">
+                  <th className="py-2 px-3">Outcome</th>
+                  <th className="py-2 px-3 text-right">Balls</th>
+                  <th className="py-2 px-3 text-right">Share</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {tableRows.map((row) => {
+                  const isActive = activeKey === row.key;
+                  return (
+                    <tr
+                      key={row.key}
+                      onMouseEnter={() => setActiveKey(row.key)}
+                      onMouseLeave={() => setActiveKey(null)}
+                      onClick={() => setActiveKey((prev) => (prev === row.key ? null : row.key))}
+                      className={`cursor-pointer transition-colors ${
+                        isActive ? 'bg-[var(--surface-muted)]' : 'hover:bg-[var(--surface-muted)]/60'
+                      }`}
+                    >
+                      <td className="py-2 px-3">
+                        <span className="inline-flex items-center gap-2 font-semibold text-[var(--ink)]">
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0"
+                            style={{ backgroundColor: row.color }}
+                            aria-hidden="true"
+                          />
+                          <span>{row.label}</span>
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-extrabold text-[var(--ink)] tabular-nums">
+                        {row.count}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-xs text-[var(--ink-muted)] tabular-nums">
+                        {row.pct.toFixed(1)}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="bg-[var(--surface-muted)]/60 border-t border-[var(--border-subtle)] font-bold">
+                  <td className="py-2 px-3 text-[var(--ink)]">Total</td>
+                  <td className="py-2 px-3 text-right font-mono text-[var(--ink)] tabular-nums">
+                    {breakdown.totalBalls}
+                  </td>
+                  <td className="py-2 px-3 text-right font-mono text-xs text-[var(--ink-muted)] tabular-nums">
+                    100%
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      )}
+    </section>
   );
 };
 
@@ -952,6 +1262,9 @@ export const MatchCharts: React.FC<MatchChartsProps> = ({
           <PartnershipsChart state={selectedState} battingTeam={selectedTeam} />
         )}
       </section>
+
+      {/* 5. Ball Outcome Pie Chart & Summary Table (Combined + Individual Innings) */}
+      <BallOutcomePieCard match={match} inningsStates={inningsStates} />
     </div>
   );
 };
