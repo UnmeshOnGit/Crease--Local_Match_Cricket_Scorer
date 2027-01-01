@@ -33,6 +33,7 @@ import { SharedTournamentView } from './components/SharedTournamentView';
 import { TournamentsView } from './components/TournamentsView';
 import {
   createNextSuperOverPair,
+  describeEventForUndo,
   deriveInningsState,
   deriveMatchResult,
   getTeamById,
@@ -185,6 +186,17 @@ export default function App() {
     fixture: TournamentFixture;
   } | null>(null);
 
+  const [pendingFinishEvent, setPendingFinishEvent] = useState<{
+    event: MatchEvent;
+    idx: number;
+    seq: number;
+    finalMatch: Match;
+    nextScreen: Screen;
+    ballLabel: string;
+    scorePreview: string;
+    resultSummary: string;
+  } | null>(null);
+
   const [scorecardReturnScreen, setScorecardReturnScreen] = useState<Screen>('home');
   const hydratedUidRef = useRef<string | null>(null);
   const activeUidRef = useRef<string | null>(null);
@@ -203,6 +215,7 @@ export default function App() {
     setVenues([...DEFAULT_VENUES]);
     setActiveMatchId(null);
     setPendingFixture(null);
+    setPendingFinishEvent(null);
     setPendingImport(null);
     setImportConfirmOpen(false);
     setImportNotice('');
@@ -656,6 +669,20 @@ export default function App() {
     setScreen('scoring');
   };
 
+  const commitAppendedEvent = (
+    event: MatchEvent,
+    idx: number,
+    seq: number,
+    finalMatch: Match,
+    nextScreen: Screen
+  ) => {
+    commitMatch(finalMatch, { skipCloudMatch: true });
+    if (user) {
+      appendDeliveryToCloud(user.uid, finalMatch, idx, seq, event).catch(() => {});
+    }
+    setScreen(nextScreen);
+  };
+
   const handleAppendEvent = (event: MatchEvent) => {
     if (!activeMatch || lockedByOther) return;
     const idx = activeMatch.activeInningsIndex;
@@ -665,11 +692,41 @@ export default function App() {
     );
     const tentative: Match = { ...activeMatch, innings: nextInnings };
     const { match: finalMatch, nextScreen } = evaluateInningsTransition(tentative);
-    commitMatch(finalMatch, { skipCloudMatch: true });
-    if (user) {
-      appendDeliveryToCloud(user.uid, finalMatch, idx, seq, event).catch(() => {});
+
+    // Ask for confirmation before committing a match-ending ball in the 2nd innings / Super Over chase
+    if (nextScreen === 'result' && event.kind !== 'end_innings') {
+      const innAfter = finalMatch.innings[idx];
+      const batTeam = innAfter ? getTeamById(finalMatch, innAfter.battingTeamId) : null;
+      const bowlTeam = innAfter ? getTeamById(finalMatch, innAfter.bowlingTeamId) : null;
+      const finalSt =
+        innAfter && batTeam && bowlTeam
+          ? deriveInningsState(innAfter, batTeam, bowlTeam, finalMatch.settings)
+          : null;
+      const scorePreview =
+        finalSt && batTeam
+          ? `${batTeam.shortName} ${finalSt.totalRuns}/${finalSt.wickets} (${finalSt.oversText} ov)`
+          : '';
+      setPendingFinishEvent({
+        event,
+        idx,
+        seq,
+        finalMatch,
+        nextScreen,
+        ballLabel: describeEventForUndo(event, activeMatch.settings),
+        scorePreview,
+        resultSummary: finalMatch.result?.summary || 'The match will end.',
+      });
+      return;
     }
-    setScreen(nextScreen);
+
+    commitAppendedEvent(event, idx, seq, finalMatch, nextScreen);
+  };
+
+  const handleConfirmFinishEvent = () => {
+    if (!pendingFinishEvent) return;
+    const { event, idx, seq, finalMatch, nextScreen } = pendingFinishEvent;
+    setPendingFinishEvent(null);
+    commitAppendedEvent(event, idx, seq, finalMatch, nextScreen);
   };
 
   const handleUndo = () => {
@@ -680,8 +737,10 @@ export default function App() {
     const nextInnings = activeMatch.innings.map((inn, i) =>
       i === idx ? undoLastEvent(inn) : inn
     );
+    const { result: _clearedResult, ...baseMatch } = activeMatch;
+    void _clearedResult;
     const updated: Match = {
-      ...activeMatch,
+      ...baseMatch,
       innings: nextInnings,
       status: 'live',
     };
@@ -1358,6 +1417,17 @@ export default function App() {
               }}
               onStartSuperOver={handleStartSuperOver}
               onFinishTie={handleFinishTie}
+              onUndoLastBall={
+                !lockedByOther &&
+                (activeMatch.innings[activeMatch.activeInningsIndex]?.events.length ?? 0) > 0
+                  ? handleUndo
+                  : undefined
+              }
+              lastBallLabel={(() => {
+                const evs = activeMatch.innings[activeMatch.activeInningsIndex]?.events ?? [];
+                const last = evs[evs.length - 1];
+                return last ? describeEventForUndo(last, activeMatch.settings) : undefined;
+              })()}
               onGoHome={() => setScreen('home')}
               onOpenTournament={
                 activeMatch.tournamentId ? () => setScreen('tournaments') : undefined
@@ -1401,6 +1471,23 @@ export default function App() {
         cancelLabel="Cancel"
         onCancel={() => setImportConfirmOpen(false)}
         onConfirm={handleConfirmImport}
+      />
+
+      {/* Final Match-Ending Ball Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(pendingFinishEvent)}
+        title="Confirm final ball?"
+        description={
+          pendingFinishEvent
+            ? `Record ${pendingFinishEvent.ballLabel}${
+                pendingFinishEvent.scorePreview ? ` → ${pendingFinishEvent.scorePreview}` : ''
+              }? ${pendingFinishEvent.resultSummary}`
+            : ''
+        }
+        confirmLabel="Confirm & finish match"
+        cancelLabel="Cancel"
+        onCancel={() => setPendingFinishEvent(null)}
+        onConfirm={handleConfirmFinishEvent}
       />
     </div>
   );
