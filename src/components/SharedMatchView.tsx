@@ -9,16 +9,29 @@ import {
   Sun,
   WifiOff,
 } from 'lucide-react';
-import { deriveMatchState, formatRate, getPlayerName, getTeamById } from '../engine/rules';
+import {
+  deriveMatchState,
+  formatRate,
+  getBallBreakdown,
+  getPlayerName,
+  getTeamById,
+} from '../engine/rules';
 import { OverBallDisplay } from '../engine/types';
-import { LoadedShare, subscribeToSharedMatch } from '../lib/firestoreSync';
+import {
+  LoadedShare,
+  SharedTournamentBoundaryStats,
+  subscribeToSharedMatch,
+} from '../lib/firestoreSync';
+import { BoundaryMilestoneData, BoundaryMilestoneModal } from './BoundaryMilestoneModal';
 import { CricketBallIcon } from './BrandLogo';
 import { MatchCharts } from './MatchCharts';
+import { OdometerScore } from './OdometerScore';
 import { RunRateProjected } from './RunRateProjected';
 
 interface SharedMatchViewProps {
   shareId: string;
   backLabel?: string;
+  tournamentStatsOverride?: SharedTournamentBoundaryStats;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
   onExit: () => void;
@@ -53,6 +66,7 @@ function formatUpdatedTime(ms: number | null): string | null {
 export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
   shareId,
   backLabel = 'Crease',
+  tournamentStatsOverride,
   theme,
   onToggleTheme,
   onExit,
@@ -67,10 +81,14 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [sectionTab, setSectionTab] = useState<'scorecard' | 'charts'>('scorecard');
   const [justUpdated, setJustUpdated] = useState(false);
+  const [boundaryMilestone, setBoundaryMilestone] = useState<BoundaryMilestoneData | null>(null);
 
   const userPinnedInningsRef = useRef(false);
   const prevUpdatedAtRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevEventsRef = useRef<{ key: string; count: number; lastId: string | null } | null>(null);
+  const overrideStatsRef = useRef<SharedTournamentBoundaryStats | undefined>(tournamentStatsOverride);
+  overrideStatsRef.current = tournamentStatsOverride;
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -111,6 +129,38 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
         if (!userPinnedInningsRef.current) {
           setSelectedIdx(Math.max(0, res.match.activeInningsIndex));
         }
+
+        // Detect new boundary in a tournament match and display 3.5s milestone popup
+        const activeInnIdx = Math.max(0, res.match.activeInningsIndex);
+        const activeInn = res.match.innings[activeInnIdx];
+        const evs = activeInn?.events ?? [];
+        const lastEv = evs[evs.length - 1] ?? null;
+        const evKey = `${res.match.id}:${activeInnIdx}`;
+        const prevEv = prevEventsRef.current;
+
+        if (
+          prevEv &&
+          prevEv.key === evKey &&
+          evs.length > prevEv.count &&
+          lastEv &&
+          lastEv.id !== prevEv.lastId &&
+          lastEv.kind === 'ball'
+        ) {
+          const stats = res.tournamentStats ?? overrideStatsRef.current;
+          if (stats) {
+            const breakdown = getBallBreakdown(lastEv, res.match.settings);
+            if (breakdown.isFour || breakdown.isSix) {
+              setBoundaryMilestone({
+                id: lastEv.id,
+                kind: breakdown.isSix ? 'six' : 'four',
+                tournamentName: stats.tournamentName,
+                totalFours: stats.fours,
+                totalSixes: stats.sixes,
+              });
+            }
+          }
+        }
+        prevEventsRef.current = { key: evKey, count: evs.length, lastId: lastEv?.id ?? null };
 
         // Subtle live flash when a newer snapshot arrives from Firestore
         if (
@@ -203,8 +253,15 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
   const currentOver =
     liveState && liveState.overs.length > 0 ? liveState.overs[liveState.overs.length - 1] : null;
 
+  const effectiveTournamentStats = data.tournamentStats ?? tournamentStatsOverride;
+
   return (
     <div className="min-h-dvh bg-[var(--canvas)] text-[var(--ink)]">
+      <BoundaryMilestoneModal
+        milestone={boundaryMilestone}
+        onDismiss={() => setBoundaryMilestone(null)}
+        durationMs={3500}
+      />
       <header className="sticky top-0 z-20 h-[52px] bg-[var(--surface)]/95 backdrop-blur-md border-b border-[var(--border-subtle)] px-4 sm:px-6 flex items-center justify-between gap-3">
         <button
           type="button"
@@ -265,6 +322,14 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
               <p className="text-xs text-[var(--ink-muted)] font-medium">
                 {data.venue || 'Venue not set'} · {data.dateISO} · {match.settings.overs} overs
               </p>
+              {effectiveTournamentStats && (
+                <p className="mt-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                  {effectiveTournamentStats.tournamentName}{' '}
+                  <span className="font-mono font-bold text-[var(--ink)] tabular-nums">
+                    · {effectiveTournamentStats.fours}×4 · {effectiveTournamentStats.sixes}×6
+                  </span>
+                </p>
+              )}
               <h1 className="mt-1 text-lg sm:text-2xl font-extrabold tracking-tight">
                 {data.title}
               </h1>
@@ -287,7 +352,7 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
                   {liveBattingTeam.shortName}
                 </span>
                 <span className="font-mono text-3xl sm:text-4xl font-extrabold tabular-nums text-[var(--ink)]">
-                  {liveState.totalRuns}/{liveState.wickets}
+                  <OdometerScore runs={liveState.totalRuns} wickets={liveState.wickets} />
                 </span>
                 <span className="font-mono text-sm sm:text-base font-bold tabular-nums text-[var(--ink-muted)]">
                   ({liveState.oversText}/{match.settings.overs} ov)
@@ -443,7 +508,8 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
                         : 'text-[var(--ink-muted)]'
                     }`}
                   >
-                    {t.shortName} {st.totalRuns}/{st.wickets} ({st.oversText})
+                    {t.shortName}{' '}
+                    <OdometerScore runs={st.totalRuns} wickets={st.wickets} /> ({st.oversText})
                   </button>
                 );
               })}
@@ -454,8 +520,9 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
                 <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] overflow-hidden">
                   <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-baseline justify-between gap-2">
                     <h2 className="text-base font-bold">{battingTeam.name} batting</h2>
-                    <span className="font-mono text-sm font-bold tabular-nums shrink-0">
-                      {activeState.totalRuns}/{activeState.wickets} ({activeState.oversText} ov)
+                    <span className="font-mono text-sm font-bold tabular-nums shrink-0 inline-flex items-baseline gap-1">
+                      <OdometerScore runs={activeState.totalRuns} wickets={activeState.wickets} />
+                      <span>({activeState.oversText} ov)</span>
                     </span>
                   </div>
                   <div className="overflow-x-auto">
@@ -515,9 +582,10 @@ export const SharedMatchView: React.FC<SharedMatchViewProps> = ({
                       {activeState.extras.legByes}
                       {activeState.extras.penalties > 0 ? `, pen ${activeState.extras.penalties}` : ''})
                     </span>
-                    <span className="font-mono font-bold text-[var(--ink)] tabular-nums">
-                      Total: {activeState.totalRuns}/{activeState.wickets} ({activeState.oversText}{' '}
-                      ov)
+                    <span className="font-mono font-bold text-[var(--ink)] tabular-nums inline-flex items-baseline gap-1">
+                      <span>Total:</span>
+                      <OdometerScore runs={activeState.totalRuns} wickets={activeState.wickets} />
+                      <span>({activeState.oversText} ov)</span>
                     </span>
                   </div>
 
