@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, ClipboardList, Home, Play, Trophy } from 'lucide-react';
+import { Award, ClipboardList, Home, Play, RotateCcw, Trophy } from 'lucide-react';
 import { deriveMatchState, getTeamById } from '../engine/rules';
 import { Match } from '../engine/types';
 
@@ -8,6 +8,8 @@ interface MatchResultViewProps {
   onViewScorecard: () => void;
   onStartSuperOver: () => void;
   onFinishTie: () => void;
+  onUndoLastBall?: () => void;
+  lastBallLabel?: string;
   onGoHome: () => void;
   onOpenTournament?: () => void;
 }
@@ -17,6 +19,8 @@ export const MatchResultView: React.FC<MatchResultViewProps> = ({
   onViewScorecard,
   onStartSuperOver,
   onFinishTie,
+  onUndoLastBall,
+  lastBallLabel,
   onGoHome,
   onOpenTournament,
 }) => {
@@ -105,6 +109,16 @@ export const MatchResultView: React.FC<MatchResultViewProps> = ({
             <ClipboardList className="w-4 h-4" />
             View full scorecard
           </button>
+          {onUndoLastBall && (
+            <button
+              type="button"
+              onClick={onUndoLastBall}
+              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--amber)]/50 bg-[var(--amber-soft)]/70 text-[var(--amber)] text-sm font-bold hover:opacity-90 transition-opacity"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Undo last {lastBallLabel || 'ball'} &amp; resume scoring</span>
+            </button>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {onOpenTournament && (
               <button
