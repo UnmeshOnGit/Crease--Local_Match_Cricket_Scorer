@@ -248,7 +248,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    testConnection().catch(() => {});
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       const epoch = ++authSessionEpochRef.current;
       const previousUid = activeUidRef.current;
@@ -278,6 +277,7 @@ export default function App() {
       }
 
       activeUidRef.current = nextUser.uid;
+      testConnection().catch(() => {});
       setUser(nextUser);
       setEmailVerifiedOverride(Boolean(nextUser.emailVerified));
       setAuthViewOpen(false);
