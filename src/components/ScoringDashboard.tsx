@@ -18,6 +18,7 @@ import {
   describeEventForUndo,
   deriveMatchState,
   formatRate,
+  getBallBreakdown,
   getPlayerName,
   getTeamById,
 } from '../engine/rules';
@@ -42,8 +43,10 @@ import {
   ScoringKeybindings,
 } from '../lib/keybindings';
 import { uid } from '../lib/storage';
+import { BoundaryMilestoneData, BoundaryMilestoneModal } from './BoundaryMilestoneModal';
 import { ConfirmModal } from './ConfirmModal';
 import { KeybindingsModal } from './KeybindingsModal';
+import { OdometerScore } from './OdometerScore';
 import { RunRateProjected } from './RunRateProjected';
 import {
   EditPlayersSheet,
@@ -58,6 +61,10 @@ export interface ScoringTournamentContext {
   tournamentName: string;
   matchNumber?: number;
   fixtureLabel?: string;
+  boundaries?: {
+    fours: number;
+    sixes: number;
+  };
 }
 
 interface ScoringDashboardProps {
@@ -111,6 +118,49 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
   const [endInningsConfirmOpen, setEndInningsConfirmOpen] = useState(false);
   const [editNamesOpen, setEditNamesOpen] = useState(false);
   const [runFourNotBoundaryMode, setRunFourNotBoundaryMode] = useState(false);
+  const [boundaryMilestone, setBoundaryMilestone] = useState<BoundaryMilestoneData | null>(null);
+  const prevEventsRef = useRef<{ key: string; count: number; lastId: string | null } | null>(null);
+
+  useEffect(() => {
+    const key = `${match.id}:${match.activeInningsIndex}`;
+    const events = inningsRecord.events;
+    const lastEv = events[events.length - 1] ?? null;
+    const prev = prevEventsRef.current;
+
+    if (!prev || prev.key !== key) {
+      prevEventsRef.current = { key, count: events.length, lastId: lastEv?.id ?? null };
+      return;
+    }
+
+    if (
+      events.length > prev.count &&
+      lastEv &&
+      lastEv.id !== prev.lastId &&
+      lastEv.kind === 'ball' &&
+      tournamentInfo?.boundaries
+    ) {
+      const breakdown = getBallBreakdown(lastEv, match.settings);
+      if (breakdown.isFour || breakdown.isSix) {
+        setBoundaryMilestone({
+          id: lastEv.id,
+          kind: breakdown.isSix ? 'six' : 'four',
+          tournamentName: tournamentInfo.tournamentName,
+          totalFours: tournamentInfo.boundaries.fours,
+          totalSixes: tournamentInfo.boundaries.sixes,
+        });
+      }
+    }
+
+    prevEventsRef.current = { key, count: events.length, lastId: lastEv?.id ?? null };
+  }, [
+    match.id,
+    match.activeInningsIndex,
+    match.settings,
+    inningsRecord.events,
+    tournamentInfo?.tournamentName,
+    tournamentInfo?.boundaries?.fours,
+    tournamentInfo?.boundaries?.sixes,
+  ]);
 
   // Customizable keyboard controls (device-local preferences)
   const [keybindings, setKeybindings] = useState<ScoringKeybindings>(() => loadKeybindings());
@@ -383,12 +433,19 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
   const undoLabel = describeEventForUndo(lastEvent, match.settings);
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-2.5 sm:px-6 py-2 sm:py-5 min-h-[calc(100dvh-52px)] lg:min-h-0 flex flex-col gap-2 sm:gap-3.5 lg:grid lg:grid-cols-12 lg:gap-x-6 lg:gap-y-4 overflow-y-auto lg:overflow-visible">
-      {/* TOP MATCH INFO CARD */}
-      <section
-        aria-label="Match information"
-        className="lg:col-span-12 rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] px-3 py-2 sm:px-5 sm:py-3.5 shrink-0"
-      >
+    <div className="mx-auto w-full max-w-6xl px-2.5 sm:px-6 pt-2 pb-0 lg:py-5 h-[calc(100dvh-52px)] lg:h-auto lg:min-h-0 flex flex-col gap-0 lg:grid lg:grid-cols-12 lg:gap-x-6 lg:gap-y-4 overflow-hidden lg:overflow-visible">
+      <BoundaryMilestoneModal
+        milestone={boundaryMilestone}
+        onDismiss={() => setBoundaryMilestone(null)}
+        durationMs={3500}
+      />
+      {/* Scrollable middle area on mobile (unwrapped into grid on desktop via lg:contents) */}
+      <div className="flex-1 min-h-0 overflow-y-auto sleek-scroll -mr-1.5 pr-1.5 pb-2.5 flex flex-col gap-2 sm:gap-3.5 lg:contents">
+        {/* TOP MATCH INFO CARD */}
+        <section
+          aria-label="Match information"
+          className="lg:col-span-12 rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] px-3 py-2 sm:px-5 sm:py-3.5 shrink-0"
+        >
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
           <div className="min-w-0 flex-1">
             {tournamentInfo && (
@@ -500,7 +557,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               </div>
               <div className="mt-0.5 flex items-baseline gap-2.5">
                 <span className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[var(--ink)] tabular-nums leading-none">
-                  {activeState.totalRuns}/{activeState.wickets}
+                  <OdometerScore runs={activeState.totalRuns} wickets={activeState.wickets} />
                 </span>
                 <span className="font-mono text-sm sm:text-lg font-bold text-[var(--ink-muted)] tabular-nums">
                   ({activeState.oversText}/{activeState.maxOvers})
@@ -673,9 +730,9 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
           </div>
         </section>
 
-        {/* Desktop-only Recent Overs History */}
-        <section className="hidden lg:block rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-4">
-          <div className="flex items-center justify-between mb-2.5">
+        {/* Recent Overs History (visible on mobile & desktop) */}
+        <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-3 sm:p-4 shrink-0">
+          <div className="flex items-center justify-between mb-2">
             <h3 className="text-xs font-bold text-[var(--ink)]">Recent overs</h3>
             <button
               type="button"
@@ -689,7 +746,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
           {activeState.overs.length === 0 ? (
             <p className="text-xs text-[var(--ink-muted)]">Deliveries will appear here ball by ball.</p>
           ) : (
-            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-44 lg:max-h-48 overflow-y-auto pr-1.5 sleek-scroll">
               {[...activeState.overs].reverse().map((ov) => (
                 <div
                   key={ov.overNumber}
@@ -717,9 +774,10 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
           )}
         </section>
       </div>
+      </div>
 
-      {/* RIGHT / BOTTOM: Thumb-Zone Scoring Keypad (Always reachable without scrolling on mobile) */}
-      <div className="lg:col-span-5 mt-auto lg:mt-0 pt-2 lg:pt-0 flex flex-col gap-2 sm:gap-2.5">
+      {/* RIGHT / BOTTOM: Thumb-Zone Scoring Keypad (anchored to bottom on mobile) */}
+      <div className="lg:col-span-5 shrink-0 -mx-2.5 px-2.5 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 pt-2 pb-safe lg:pt-0 lg:pb-0 border-t border-[var(--border-subtle)] bg-[var(--canvas)]/95 backdrop-blur-sm lg:border-t-0 lg:bg-transparent lg:backdrop-blur-none flex flex-col gap-2 sm:gap-2.5">
         <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-2.5 sm:p-4 space-y-2 sm:space-y-2.5">
           {/* Keypad Header with Keyboard Controls trigger */}
           <div className="flex items-center justify-between gap-2 pb-0.5">
