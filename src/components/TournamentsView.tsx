@@ -19,6 +19,7 @@ import {
 import { formatRate } from '../engine/rules';
 import {
   calculatePointsTable,
+  calculateTournamentBoundaryTotals,
   calculateTournamentLeaderboards,
   formatNRR,
   generateKnockoutFixtures,
@@ -119,6 +120,12 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       selected
         ? calculateTournamentLeaderboards(selected, matches)
         : { batters: [], bowlers: [] },
+    [selected, matches]
+  );
+
+  const boundaryTotals = useMemo(
+    () =>
+      selected ? calculateTournamentBoundaryTotals(selected.id, matches) : { fours: 0, sixes: 0 },
     [selected, matches]
   );
 
@@ -814,9 +821,36 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             />
           )}
 
-          {/* TOP PERFORMERS (unchanged) */}
+          {/* TOP PERFORMERS */}
           {detailTab === 'stats' && (
-            <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="mt-4 space-y-4">
+              <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] p-4">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)] mb-3">
+                  Tournament boundaries
+                </h2>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/30 px-3 py-2.5 text-center">
+                    <p className="font-mono text-2xl font-black text-[var(--accent)] tabular-nums leading-none">
+                      {boundaryTotals.fours}
+                    </p>
+                    <p className="mt-1 text-[11px] font-bold text-[var(--ink-muted)]">Fours (4s)</p>
+                  </div>
+                  <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)]/30 px-3 py-2.5 text-center">
+                    <p className="font-mono text-2xl font-black text-[var(--amber)] tabular-nums leading-none">
+                      {boundaryTotals.sixes}
+                    </p>
+                    <p className="mt-1 text-[11px] font-bold text-[var(--ink-muted)]">Sixes (6s)</p>
+                  </div>
+                  <div className="rounded-xl bg-[var(--surface-muted)] border border-[var(--border-subtle)] px-3 py-2.5 text-center">
+                    <p className="font-mono text-2xl font-black text-[var(--ink)] tabular-nums leading-none">
+                      {boundaryTotals.fours + boundaryTotals.sixes}
+                    </p>
+                    <p className="mt-1 text-[11px] font-bold text-[var(--ink-muted)]">Total</p>
+                  </div>
+                </div>
+              </section>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border-subtle)] overflow-hidden">
                 <div className="px-4 py-3 border-b border-[var(--border-subtle)]">
                   <h2 className="text-sm font-bold text-[var(--ink)]">Top run scorers</h2>
@@ -906,6 +940,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   </table>
                 )}
               </section>
+              </div>
             </div>
           )}
         </div>
