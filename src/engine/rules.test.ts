@@ -5,6 +5,7 @@ import {
   deriveInningsState,
   deriveMatchResult,
   getAllowedDismissals,
+  isUnderlyingMatchTie,
   undoLastEvent,
 } from './rules';
 import { calculatePointsTable } from './tournament';
@@ -476,3 +477,70 @@ test('deriveInningsState records all partnerships with individual runs, balls, e
   assert.equal(p3.balls, 2);
 });
 
+test('Organiser tie decision applies only when Super Over is disabled and match is tied', () => {
+  const t1 = makeTeam('t1', 'Alpha', 4);
+  const t2 = makeTeam('t2', 'Beta', 4);
+  const settings: MatchSettings = { ...defaultSettings, overs: 1, superOverForTies: false };
+
+  const inn1 = makeInnings(t1, t2, {
+    number: 1,
+    maxOvers: 1,
+    events: [
+      ball('a1', 't1_p1', 't1_p2', 't2_p1', { runsOffBat: 6, isBoundary: true }),
+      { kind: 'end_innings', id: 'ae', timestamp: 2, reason: 'manual' },
+    ],
+  });
+  const inn2 = makeInnings(t2, t1, {
+    number: 2,
+    maxOvers: 1,
+    target: 7,
+    events: [
+      ball('b1', 't2_p1', 't2_p2', 't1_p1', { runsOffBat: 6, isBoundary: true }),
+      { kind: 'end_innings', id: 'be', timestamp: 4, reason: 'manual' },
+    ],
+  });
+
+  const baseMatch: Match = {
+    id: 'm_tie',
+    createdAt: 1,
+    updatedAt: 2,
+    venue: 'Main Ground',
+    dateISO: '2027-01-02',
+    teams: [t1, t2],
+    settings,
+    toss: { winnerTeamId: t1.id, decision: 'bat' },
+    innings: [inn1, inn2],
+    status: 'live',
+    activeInningsIndex: 1,
+  };
+
+  assert.equal(isUnderlyingMatchTie(baseMatch), true);
+  assert.equal(deriveMatchResult(baseMatch).status, 'tied');
+
+  const winnerMatch: Match = {
+    ...baseMatch,
+    tieDecision: { outcome: 'winner', winnerTeamId: t2.id, reason: 'Coin toss', decidedAt: 10 },
+  };
+  const winRes = deriveMatchResult(winnerMatch);
+  assert.equal(winRes.status, 'completed');
+  assert.equal(winRes.winnerTeamId, t2.id);
+  assert.equal(winRes.winType, 'organiser_decision');
+  assert.match(winRes.summary, /Beta won.*Coin toss/);
+  assert.equal(isUnderlyingMatchTie(winnerMatch), true);
+
+  const keptTieMatch: Match = {
+    ...baseMatch,
+    tieDecision: { outcome: 'tie', winnerTeamId: null, decidedAt: 11 },
+  };
+  const tieRes = deriveMatchResult(keptTieMatch);
+  assert.equal(tieRes.status, 'tied');
+  assert.equal(tieRes.winnerTeamId, null);
+  assert.equal(tieRes.winType, 'tie');
+
+  const superOverOnMatch: Match = {
+    ...winnerMatch,
+    settings: { ...settings, superOverForTies: true },
+  };
+  assert.equal(deriveMatchResult(superOverOnMatch).status, 'tied');
+  assert.equal(deriveMatchResult(superOverOnMatch).winnerTeamId, null);
+});
