@@ -1163,6 +1163,50 @@ export function deriveMatchState(match: Match): {
   return { inningsStates, activeState, result };
 }
 
+export function isUnderlyingMatchTie(
+  match: Match,
+  inningsStates?: DerivedInningsState[]
+): boolean {
+  if (match.noResult) return false;
+  const { tieDecision: _ignored, ...rawMatch } = match;
+  void _ignored;
+  return deriveMatchResult(rawMatch, inningsStates).status === 'tied';
+}
+
+function applyTieDecision(match: Match, baseSummary: string): MatchResult {
+  const td = match.tieDecision;
+  if (td && !match.settings.superOverForTies) {
+    const cleanReason = td.reason?.trim();
+    if (td.outcome === 'winner' && td.winnerTeamId) {
+      const validTeam = match.teams.find((t) => t.id === td.winnerTeamId);
+      if (validTeam) {
+        return {
+          status: 'completed',
+          winnerTeamId: validTeam.id,
+          winType: 'organiser_decision',
+          summary: cleanReason
+            ? `${validTeam.name} won (organiser decision · ${cleanReason})`
+            : `${validTeam.name} won (organiser decision)`,
+        };
+      }
+    }
+    if (td.outcome === 'tie') {
+      return {
+        status: 'tied',
+        winnerTeamId: null,
+        winType: 'tie',
+        summary: cleanReason ? `${baseSummary} (${cleanReason})` : baseSummary,
+      };
+    }
+  }
+  return {
+    status: 'tied',
+    winnerTeamId: null,
+    winType: 'tie',
+    summary: baseSummary,
+  };
+}
+
 export function deriveMatchResult(
   match: Match,
   inningsStates?: DerivedInningsState[]
@@ -1213,12 +1257,7 @@ export function deriveMatchResult(
             summary: `${t1.name} won the Super Over`,
           };
         }
-        return {
-          status: 'tied',
-          winnerTeamId: null,
-          winType: 'tie',
-          summary: 'Super Over tied',
-        };
+        return applyTieDecision(match, 'Super Over tied');
       }
     }
   }
@@ -1263,12 +1302,7 @@ export function deriveMatchResult(
     };
   }
 
-  return {
-    status: 'tied',
-    winnerTeamId: null,
-    winType: 'tie',
-    summary: 'Match tied',
-  };
+  return applyTieDecision(match, 'Match tied');
 }
 
 export function createNextSuperOverPair(match: Match): InningsRecord[] {
