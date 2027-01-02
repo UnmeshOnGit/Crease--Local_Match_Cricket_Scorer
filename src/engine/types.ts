@@ -174,11 +174,18 @@ export interface InningsRecord {
   events: MatchEvent[];
 }
 
+export interface MatchTieDecision {
+  outcome: 'winner' | 'tie';
+  winnerTeamId: string | null;
+  reason?: string;
+  decidedAt: number;
+}
+
 export interface MatchResult {
   status: 'in_progress' | 'completed' | 'tied' | 'no_result';
   winnerTeamId: string | null;
   summary: string;
-  winType?: 'runs' | 'wickets' | 'tie' | 'super_over' | 'no_result';
+  winType?: 'runs' | 'wickets' | 'tie' | 'super_over' | 'no_result' | 'organiser_decision';
   margin?: number;
   ballsLeft?: number;
 }
@@ -199,6 +206,8 @@ export interface Match {
   fixtureId?: string;
   result?: MatchResult;
   noResult?: boolean;
+  /** Organiser decision when a match finishes tied with Super Over disabled */
+  tieDecision?: MatchTieDecision;
 }
 
 export interface BattingStats {
