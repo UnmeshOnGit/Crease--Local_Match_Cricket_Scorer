@@ -37,6 +37,7 @@ import {
   deriveInningsState,
   deriveMatchResult,
   getTeamById,
+  isUnderlyingMatchTie,
   undoLastEvent,
 } from './engine/rules';
 import { calculateTournamentBoundaryTotals, syncTournamentBracket } from './engine/tournament';
@@ -44,6 +45,7 @@ import {
   InningsRecord,
   Match,
   MatchEvent,
+  MatchTieDecision,
   Team,
   Tournament,
   TournamentFixture,
@@ -628,7 +630,7 @@ export default function App() {
     }
 
     const res = deriveMatchResult(match);
-    const shouldAutoComplete = res.status === 'completed' || !match.settings.superOverForTies;
+    const shouldAutoComplete = res.status === 'completed';
 
     return {
       match: {
@@ -737,8 +739,9 @@ export default function App() {
     const nextInnings = activeMatch.innings.map((inn, i) =>
       i === idx ? undoLastEvent(inn) : inn
     );
-    const { result: _clearedResult, ...baseMatch } = activeMatch;
+    const { result: _clearedResult, tieDecision: _clearedTieDecision, ...baseMatch } = activeMatch;
     void _clearedResult;
+    void _clearedTieDecision;
     const updated: Match = {
       ...baseMatch,
       innings: nextInnings,
@@ -775,6 +778,21 @@ export default function App() {
     commitMatch({ ...activeMatch, result: res, status: 'completed' });
   };
 
+  const handleDecideTie = (decision: MatchTieDecision) => {
+    if (!activeMatch || lockedByOther) return;
+    const withDecision: Match = {
+      ...activeMatch,
+      tieDecision: decision,
+    };
+    const res = deriveMatchResult(withDecision);
+    const updated: Match = {
+      ...withDecision,
+      result: res,
+      status: 'completed',
+    };
+    commitMatch(updated);
+  };
+
   const handleResumeMatch = (matchId: string) => {
     const found = matches.find((m) => m.id === matchId);
     if (!found) return;
@@ -782,6 +800,8 @@ export default function App() {
     if (found.status === 'completed') {
       setScorecardReturnScreen('home');
       setScreen('scorecard');
+    } else if (isUnderlyingMatchTie(found) || deriveMatchResult(found).status === 'tied') {
+      setScreen('result');
     } else if (found.status === 'opening' || found.status === 'innings_break') {
       setScreen('opening');
     } else {
@@ -1417,6 +1437,7 @@ export default function App() {
               }}
               onStartSuperOver={handleStartSuperOver}
               onFinishTie={handleFinishTie}
+              onDecideTie={!lockedByOther ? handleDecideTie : undefined}
               onUndoLastBall={
                 !lockedByOther &&
                 (activeMatch.innings[activeMatch.activeInningsIndex]?.events.length ?? 0) > 0
